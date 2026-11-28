@@ -54,11 +54,19 @@ class ApiV5DarkL1WorkflowTest {
     private final ObjectMapper json = new ObjectMapper();
     private final DarkProperties properties = new DarkProperties();
     private final DarkLevel1MetadataService builtIn = new DarkLevel1MetadataService();
+    private final TransformerRepository repository = mock(TransformerRepository.class);
+    private final RuleSerializer serializer = new RuleSerializer();
     private DarkL1TransformerService profiles;
 
-    @BeforeEach void importPackagedBaseProfile() throws Exception {
-        var repository = mock(TransformerRepository.class);
-        var serializer = new RuleSerializer();
+    @BeforeEach void configureHarvester() {
+        properties.setMetadataSchema("xoai");
+        properties.setAuthorityId("test");
+        var validator = new ValidationService();
+        setField(validator, "serializer", serializer);
+        profiles = new DarkL1TransformerService(repository, validator, builtIn);
+    }
+
+    private Long importPackagedBaseProfile() throws Exception {
         var schemas = new ValidatorRuleSchemaService();
         setField(schemas, "messageSource", new StaticMessageSource());
         schemas.init();
@@ -72,17 +80,12 @@ class ApiV5DarkL1WorkflowTest {
         });
         try (var input = getClass().getResourceAsStream("/transformers/dark-l1-base-v1.json")) {
             assertNotNull(input);
-            properties.getStage().setL1TransformerId(admin.importTransformer(json.readTree(input)).id());
+            return admin.importTransformer(json.readTree(input)).id();
         }
-        properties.setMetadataSchema("xoai");
-        properties.setAuthorityId("test");
-        var validator = new ValidationService();
-        setField(validator, "serializer", serializer);
-        profiles = new DarkL1TransformerService(repository, validator, builtIn);
     }
 
     private Map<String, Object> transformXml(String xml) throws Exception {
-        var profile = profiles.load(properties.getStage().getL1TransformerId());
+        var profile = profiles.load(importPackagedBaseProfile());
         var record = OAIRecord.create(ID, null, "source", false);
         return profiles.transform(profile, new SnapshotMetadata(6L), record, new OAIRecordMetadata(ID, xml), null);
     }
@@ -125,6 +128,18 @@ class ApiV5DarkL1WorkflowTest {
     }
 
     @Test void importsBaseProfileAndSendsExactlyThePreviewedTitleOnlyL1() throws Exception {
+        properties.getStage().setL1TransformerId(importPackagedBaseProfile());
+        assertPreviewsAndSends(Map.of("title", "Sólo un título"));
+    }
+
+    @Test void builtInMappingPreviewsAndSendsWithoutAuthorsOrYear() throws Exception {
+        assertNull(properties.getL1TransformerId());
+        assertPreviewsAndSends(Map.of("title", "Sólo un título",
+                "alternate_identifiers", List.of(Map.of("schema", "oai", "value", ID))));
+        verifyNoInteractions(repository);
+    }
+
+    private void assertPreviewsAndSends(Map<String, Object> expectedL1) throws Exception {
         var payloads = new DarkStagePayloadService(properties, new DarkOriginalMetadataTransformerService(),
                 new UrlExtractionService(), builtIn, profiles);
         var snapshot = new SnapshotMetadata(6L);
@@ -151,7 +166,8 @@ class ApiV5DarkL1WorkflowTest {
         var preview = new DarkPreviewService(snapshots, catalog, xmlStore, properties, payloads, rows)
                 .preview(network, 6L, List.of(ID)).get(0);
         assertTrue(preview.valid(), preview.error());
-        assertEquals(Map.of("title", "Sólo un título"), preview.minimalMetadata());
+        assertEquals(expectedL1, preview.minimalMetadata());
+        assertEquals("https://repository.example/item/1", preview.targetUrl());
         assertEquals(XML, preview.originalMetadata());
         verify(rows, never()).save(any());
 
