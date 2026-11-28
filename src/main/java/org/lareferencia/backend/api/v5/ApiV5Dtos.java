@@ -90,7 +90,7 @@ public final class ApiV5Dtos {
     public record UsageNetworkResponse(Long id, String acronym, String name, List<String> relations) {
     }
 
-    public record UsageResponse(boolean used, List<UsageNetworkResponse> networks) {
+    public record UsageResponse(boolean used, List<UsageNetworkResponse> networks, boolean darkL1) {
     }
 
     public record MetadataCleanupPreviewResponse(Long networkId, List<Long> protectedSnapshotIds,

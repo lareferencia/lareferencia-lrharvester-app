@@ -14,6 +14,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.HashSet;
 import java.util.UUID;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+import jakarta.persistence.PersistenceContext;
 
 import org.lareferencia.core.domain.Network;
 import org.lareferencia.core.domain.NetworkSnapshot;
@@ -35,6 +38,7 @@ import org.lareferencia.core.task.TaskManager;
 import org.lareferencia.core.task.LegacyNetworkActionExecutor;
 import org.lareferencia.core.task.ApplicationActionCatalogService;
 import org.lareferencia.core.task.NetworkActionkManager;
+import org.lareferencia.contrib.dark.services.DarkRuntimeConfigurationService;
 import org.lareferencia.core.task.NetworkProperty;
 import org.lareferencia.core.task.RunningProcessInfo;
 import org.lareferencia.core.worker.NetworkRunningContext;
@@ -81,6 +85,10 @@ public class ApiV5ManagementService {
     private final ApiV5AttributeProfileService attributeProfiles;
     private final ISnapshotStore snapshotStore;
     private final MetadataOrphanAnalysisService metadataOrphans;
+    @Autowired
+    private DarkRuntimeConfigurationService darkConfiguration;
+    @PersistenceContext
+    private EntityManager entityManager;
 
     @Autowired
     public ApiV5ManagementService(NetworkRepository networks, NetworkSnapshotRepository snapshots,
@@ -381,8 +389,14 @@ public class ApiV5ManagementService {
 
     @Transactional
     public void deleteTransformer(Long id) {
-        Transformer transformer = requireTransformer(id);
-        if (transformerUsage(id).used()) {
+        Transformer transformer = entityManager == null ? requireTransformer(id)
+                : entityManager.find(Transformer.class, id, LockModeType.PESSIMISTIC_WRITE);
+        if (transformer == null) throw notFound("TRANSFORMER_NOT_FOUND", "Transformer was not found");
+        UsageResponse usage = usageForTransformer(id);
+        if (usage.darkL1()) {
+            throw conflict("TRANSFORMER_IN_USE", "Transformer is selected for dARK L1 metadata");
+        }
+        if (usage.used()) {
             throw conflict("TRANSFORMER_IN_USE", "Transformer is associated with a network");
         }
         transformers.delete(transformer);
@@ -397,11 +411,15 @@ public class ApiV5ManagementService {
             if (network.getValidator() != null && id.equals(network.getValidator().getId())) relations.add("validator");
             if (!relations.isEmpty()) usage.add(new UsageNetworkResponse(network.getId(), network.getAcronym(), network.getName(), relations));
         }
-        return new UsageResponse(!usage.isEmpty(), usage);
+        return new UsageResponse(!usage.isEmpty(), usage, false);
     }
 
     public UsageResponse transformerUsage(Long id) {
         requireTransformer(id);
+        return usageForTransformer(id);
+    }
+
+    private UsageResponse usageForTransformer(Long id) {
         List<UsageNetworkResponse> usage = new ArrayList<>();
         for (Network network : networks.findAll()) {
             List<String> relations = new ArrayList<>();
@@ -409,7 +427,8 @@ public class ApiV5ManagementService {
             if (network.getSecondaryTransformer() != null && id.equals(network.getSecondaryTransformer().getId())) relations.add("secondaryTransformer");
             if (!relations.isEmpty()) usage.add(new UsageNetworkResponse(network.getId(), network.getAcronym(), network.getName(), relations));
         }
-        return new UsageResponse(!usage.isEmpty(), usage);
+        boolean darkL1 = darkConfiguration != null && darkConfiguration.isL1TransformerSelected(id);
+        return new UsageResponse(darkL1 || !usage.isEmpty(), usage, darkL1);
     }
 
     public List<RuleResponse> validatorRules(Long id) { return requireValidator(id).getRules().stream().map(this::validatorRuleResponse).toList(); }
