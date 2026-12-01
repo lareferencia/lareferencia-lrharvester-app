@@ -77,6 +77,9 @@ public final class ApiV5Dtos {
             Boolean mandatory, String quantifier, Integer runOrder, JsonNode configuration) {
     }
 
+    public record RuleCopiesRequest(@NotEmpty List<@NotNull @Valid RuleRequest> rules) {}
+    public record RuleSelectionRequest(@NotEmpty List<@NotNull @Positive Long> ruleIds) {}
+
     public record RuleOrderRequest(@NotEmpty List<@Positive Long> ruleIds) {
     }
 

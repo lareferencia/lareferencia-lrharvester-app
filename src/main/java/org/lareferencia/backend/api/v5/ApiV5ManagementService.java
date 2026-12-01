@@ -389,9 +389,7 @@ public class ApiV5ManagementService {
 
     @Transactional
     public void deleteTransformer(Long id) {
-        Transformer transformer = entityManager == null ? requireTransformer(id)
-                : entityManager.find(Transformer.class, id, LockModeType.PESSIMISTIC_WRITE);
-        if (transformer == null) throw notFound("TRANSFORMER_NOT_FOUND", "Transformer was not found");
+        Transformer transformer = lockTransformer(id);
         UsageResponse usage = usageForTransformer(id);
         if (usage.darkL1()) {
             throw conflict("TRANSFORMER_IN_USE", "Transformer is selected for dARK L1 metadata");
@@ -439,15 +437,43 @@ public class ApiV5ManagementService {
     @Transactional
     public RuleResponse addValidatorRule(Long id, RuleRequest request) {
         requireNewRule(request);
-        Validator validator = requireValidator(id); ValidatorRule rule = validatorRule(request); validator.getRules().add(rule);
-        validators.save(validator); return validatorRuleResponse(rule);
+        Validator validator = lockValidator(id); ValidatorRule rule = validatorRule(request); validator.getRules().add(rule);
+        validators.flush(); return validatorRuleResponse(rule);
     }
 
     @Transactional
     public RuleResponse addTransformerRule(Long id, RuleRequest request) {
         requireNewRule(request);
-        Transformer transformer = requireTransformer(id); TransformerRule rule = transformerRule(request); transformer.getRules().add(rule);
-        transformers.save(transformer); return transformerRuleResponse(rule);
+        Transformer transformer = lockTransformer(id);
+        TransformerRule rule = transformerRule(request);
+        transformer.getRules().add(rule);
+        transformers.flush(); return transformerRuleResponse(rule);
+    }
+
+    @Transactional
+    public List<RuleResponse> copyValidatorRules(Long id, List<RuleRequest> drafts) {
+        Validator destination = lockValidator(id);
+        drafts.forEach(this::requireNewRule);
+        List<ValidatorRule> copies = drafts.stream().map(this::validatorRule).toList();
+        destination.getRules().addAll(copies);
+        validators.flush();
+        return copies.stream().map(this::validatorRuleResponse).toList();
+    }
+
+    @Transactional
+    public List<RuleResponse> copyTransformerRules(Long id, List<RuleRequest> drafts) {
+        // Read the tail under the profile lock so concurrent copies cannot interleave.
+        Transformer destination = lockTransformer(id);
+        drafts.forEach(this::requireNewRule);
+        List<TransformerRule> copies = drafts.stream().map(this::transformerRule).toList();
+        int lastPosition = destination.getRules().stream().mapToInt(TransformerRule::getRunorder).max().orElse(-1);
+        for (TransformerRule copy : copies) {
+            lastPosition = Math.incrementExact(lastPosition);
+            copy.setRunorder(lastPosition);
+        }
+        destination.getRules().addAll(copies);
+        transformers.flush();
+        return copies.stream().map(this::transformerRuleResponse).toList();
     }
 
     @Transactional
@@ -474,26 +500,41 @@ public class ApiV5ManagementService {
     }
 
     @Transactional
-    public void deleteValidatorRule(Long validatorId, Long ruleId) {
-        Validator validator = requireValidator(validatorId);
-        ValidatorRule rule = validator.getRules().stream().filter(item -> ruleId.equals(item.getId())).findFirst()
-                .orElseThrow(() -> notFound("RULE_NOT_FOUND", "Rule was not found"));
-        validator.getRules().remove(rule);
-        // Validator.rules has no orphanRemoval in the legacy mapping. Flush the
-        // association update before deleting the detached rule row.
-        validators.saveAndFlush(validator);
-        validatorRules.delete(rule);
+    public void deleteValidatorRule(Long id, Long ruleId) {
+        deleteValidatorRules(id, List.of(ruleId));
     }
 
     @Transactional
-    public void deleteTransformerRule(Long transformerId, Long ruleId) {
-        Transformer transformer = requireTransformer(transformerId);
-        TransformerRule rule = transformer.getRules().stream().filter(item -> ruleId.equals(item.getId())).findFirst()
-                .orElseThrow(() -> notFound("RULE_NOT_FOUND", "Rule was not found"));
-        transformer.getRules().remove(rule);
-        // Transformer.rules has no orphanRemoval in the legacy mapping.
-        transformers.saveAndFlush(transformer);
-        transformerRules.delete(rule);
+    public void deleteValidatorRules(Long id, List<Long> ruleIds) {
+        Validator profile = lockValidator(id);
+        var selected = selectedRules(profile.getRules(), ValidatorRule::getId, ruleIds);
+        profile.getRules().removeAll(selected);
+        // The legacy association has no orphan removal. Detach first, then delete the rows.
+        validators.saveAndFlush(profile);
+        validatorRules.deleteAll(selected);
+    }
+
+    @Transactional
+    public void deleteTransformerRule(Long id, Long ruleId) {
+        deleteTransformerRules(id, List.of(ruleId));
+    }
+
+    @Transactional
+    public void deleteTransformerRules(Long id, List<Long> ruleIds) {
+        Transformer profile = lockTransformer(id);
+        var selected = selectedRules(profile.getRules(), TransformerRule::getId, ruleIds);
+        profile.getRules().removeAll(selected);
+        transformers.saveAndFlush(profile);
+        transformerRules.deleteAll(selected);
+    }
+
+    private <T> List<T> selectedRules(List<T> owned, java.util.function.Function<T, Long> idOf, List<Long> ruleIds) {
+        Set<Long> ids = new HashSet<>(ruleIds);
+        if (ids.size() != ruleIds.size()) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY,
+                "RULE_SELECTION_INVALID", "Each selected rule must appear once");
+        List<T> selected = owned.stream().filter(rule -> ids.contains(idOf.apply(rule))).toList();
+        if (selected.size() != ids.size()) throw notFound("RULE_NOT_FOUND", "Rule was not found");
+        return selected;
     }
 
     @Transactional
@@ -508,7 +549,7 @@ public class ApiV5ManagementService {
 
     @Transactional
     public List<RuleResponse> reorderTransformerRules(Long transformerId, RuleOrderRequest request) {
-        Transformer transformer = requireTransformer(transformerId);
+        Transformer transformer = lockTransformer(transformerId);
         if (transformer.getRules().size() != request.ruleIds().size()) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_ORDER_INVALID", "Every transformer rule must be included exactly once");
         Map<Long, TransformerRule> byId = transformer.getRules().stream().collect(java.util.stream.Collectors.toMap(TransformerRule::getId, rule -> rule));
         if (request.ruleIds().stream().distinct().count() != byId.size() || !byId.keySet().containsAll(request.ruleIds())) {
@@ -870,6 +911,19 @@ public class ApiV5ManagementService {
     private CommandReceipt receipt(Long id, CommandType type, String result, String message) { return new CommandReceipt(UUID.randomUUID().toString(), id, type, result, OffsetDateTime.now(ZoneOffset.UTC), "/api/v5/networks/" + id + "/runtime", message); }
     private Network requireNetwork(Long id) { return networks.findById(id).orElseThrow(() -> notFound("NETWORK_NOT_FOUND", "Network " + id + " was not found")); }
     private Validator requireValidator(Long id) { return validators.findById(id).orElseThrow(() -> notFound("VALIDATOR_NOT_FOUND", "Validator " + id + " was not found")); }
+    private Validator lockValidator(Long id) {
+        Validator validator = entityManager == null ? requireValidator(id)
+                : entityManager.find(Validator.class, id, LockModeType.PESSIMISTIC_WRITE);
+        if (validator == null) throw notFound("VALIDATOR_NOT_FOUND", "Validator was not found");
+        return validator;
+    }
+
+    private Transformer lockTransformer(Long id) {
+        Transformer transformer = entityManager == null ? requireTransformer(id)
+                : entityManager.find(Transformer.class, id, LockModeType.PESSIMISTIC_WRITE);
+        if (transformer == null) throw notFound("TRANSFORMER_NOT_FOUND", "Transformer was not found");
+        return transformer;
+    }
     private Transformer requireTransformer(Long id) { return transformers.findById(id).orElseThrow(() -> notFound("TRANSFORMER_NOT_FOUND", "Transformer " + id + " was not found")); }
     private NetworkSnapshot requireSnapshot(Long id) { return snapshots.findById(id).orElseThrow(() -> notFound("SNAPSHOT_NOT_FOUND", "Snapshot " + id + " was not found")); }
     private Validator optionalValidator(Long id) { return id == null ? null : requireValidator(id); }
