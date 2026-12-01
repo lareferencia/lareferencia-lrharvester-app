@@ -728,8 +728,7 @@ public class ApiV5ManagementService {
     private ValidatorRule validatorRule(RuleRequest request) {
         String className = resolveClassName("validator", request); String serialized = serialize("validator", className, request.configuration());
         ValidatorRule rule = new ValidatorRule(); rule.setName(request.name()); rule.setDescription(request.description()); rule.setMandatory(Boolean.TRUE.equals(request.mandatory()));
-        try { rule.setQuantifier(request.quantifier() == null ? QuantifierValues.ONE_OR_MORE : QuantifierValues.valueOf(request.quantifier())); }
-        catch (IllegalArgumentException exception) { throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "QUANTIFIER_INVALID", "Unknown validator quantifier"); }
+        rule.setQuantifier(quantifier(request.quantifier()));
         rule.setJsonserialization(serialized); return rule;
     }
 
@@ -739,7 +738,32 @@ public class ApiV5ManagementService {
         rule.setJsonserialization(serialize("transformer", className, request.configuration())); return rule;
     }
 
+    private static QuantifierValues quantifier(String value) {
+        try {
+            return value == null ? QuantifierValues.ONE_OR_MORE : QuantifierValues.valueOf(value);
+        } catch (IllegalArgumentException e) {
+            throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "QUANTIFIER_INVALID", "Unknown validator quantifier");
+        }
+    }
+
+    Object instantiateDraft(String typeId, JsonNode configuration, Boolean mandatory, String quantifier) {
+        var type = ruleType(typeId, Locale.ROOT);
+        Object rule = prepareRule(type.kind(), type.className(), configuration).instance();
+        if (rule instanceof IValidatorRule validator) {
+            validator.setMandatory(Boolean.TRUE.equals(mandatory));
+            validator.setQuantifier(quantifier(quantifier));
+            validator.setStoreOccurrences(true);
+        }
+        return rule;
+    }
+
+    private record PreparedRule(String json, Object instance) {}
+
     private String serialize(String kind, String className, JsonNode configuration) {
+        return prepareRule(kind, className, configuration).json();
+    }
+
+    private PreparedRule prepareRule(String kind, String className, JsonNode configuration) {
         if (configuration == null || !configuration.isObject()) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_CONFIGURATION_INVALID", "configuration must be an object");
         ObjectNode node = ((ObjectNode) configuration).deepCopy();
         node.put("@class", className);
@@ -753,7 +777,7 @@ public class ApiV5ManagementService {
             String json = objectMapper.writeValueAsString(node);
             Object rule = "validator".equals(kind) ? ruleSerializer.deserializeValidatorFromJsonString(json) : ruleSerializer.deserializeTransformerFromJsonString(json);
             if (rule == null) throw new IllegalArgumentException("Rule serializer rejected configuration");
-            return json;
+            return new PreparedRule(json, rule);
         } catch (Exception exception) { throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_CONFIGURATION_INVALID", exception.getMessage()); }
     }
 
