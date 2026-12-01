@@ -96,20 +96,17 @@ public class DashboardDarkReport {
     public void writeCsv(long network, Filters filters, Writer writer) throws IOException {
         var query = selection(network, filters);
         try (var rows = jdbc.queryForStream(query.rows(), query.params(), ROW)) {
-            writer.write("\uFEFFark;oai_id;state;updated_at_utc\r\n");
+            writer.write("oai_identifier,dark\r\n");
             var iterator = rows.iterator();
             while (iterator.hasNext()) {
                 Row row = iterator.next();
-                writer.write(csvCell(row.ark()) + ";" + csvCell(row.oaiId()) + ";" + row.state()
-                        + ";" + row.updatedAt() + "\r\n");
+                writer.write(csvCell(row.oaiId()) + "," + csvCell(row.ark()) + "\r\n");
             }
         }
     }
 
     private static String csvCell(String value) {
-        // Identifiers are external text. Prevent spreadsheet formula interpretation.
-        String trimmed = value.stripLeading();
-        if (!trimmed.isEmpty() && "=+-@".indexOf(trimmed.charAt(0)) >= 0) value = "'" + value;
+        // Consumers match identifiers verbatim. Escape only CSV syntax.
         return "\"" + value.replace("\"", "\"\"") + "\"";
     }
 }

@@ -2,6 +2,7 @@ package org.lareferencia.backend.api.v5;
 
 import java.util.UUID;
 import java.util.List;
+import java.nio.charset.StandardCharsets;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -13,6 +14,7 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -49,7 +51,7 @@ class ApiV5DashboardDarkControllerTest {
 
     @Test void listAndFullExportUseTheSameScopeAndLiteralFilters() throws Exception {
         String day = "2026-05-04";
-        row(1, "ark:123/a", "=Te_st%;\"A", "P", day + " 00:00:00");
+        row(1, "ark:123/a", "=Te_st%,;\"á", "P", day + " 00:00:00");
         row(1, "ark:123/b", "te_st%b", "P", day + " 23:59:59.999999");
         row(2, "ark:123/private", "te_st%", "P", day);
         row(null, "ark:123/legacy", "te_st%", "P", day);
@@ -69,8 +71,18 @@ class ApiV5DashboardDarkControllerTest {
                 .param("state", "PUBLISHED").param("from", day).param("to", day))
                 .andExpect(status().isOk()).andExpect(header().string("Content-Disposition", "attachment; filename=\"dark-network-1.csv\""))
                 .andReturn().getResponse();
-        assertEquals(List.of("\uFEFFark;oai_id;state;updated_at_utc", "\"ark:123/b\";\"te_st%b\";PUBLISHED;2026-05-04T23:59:59.999999Z",
-                "\"ark:123/a\";\"'=Te_st%;\"\"A\";PUBLISHED;2026-05-04T00:00Z"), response.getContentAsString().lines().toList());
+        String expected = "oai_identifier,dark\r\n"
+                + "\"te_st%b\",\"ark:123/b\"\r\n"
+                + "\"=Te_st%,;\"\"á\",\"ark:123/a\"\r\n";
+        assertArrayEquals(expected.getBytes(StandardCharsets.UTF_8), response.getContentAsByteArray());
+    }
+
+    @Test void csvIncludesEveryRowBeyondThePageAndFetchSizes() throws Exception {
+        jdbc.update("insert into dark_tracking_record "
+                + "select '123', 1, 'ark:123/' || x, 'oai:test:' || x, 'P', current_timestamp from system_range(1, 1200)");
+        var response = mvc.perform(get(ROOT + "1/dark/export.csv").principal(reader))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        assertEquals(1200L, response.getContentAsString().lines().skip(1).distinct().count());
     }
 
     @Test void bothResourcesEnforceRoleGrantAndDates() throws Exception {
