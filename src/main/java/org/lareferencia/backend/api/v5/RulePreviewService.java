@@ -19,6 +19,7 @@ import org.lareferencia.core.worker.validation.IValidatorRule;
 import org.lareferencia.core.worker.validation.SQLiteEnrichmentEdition;
 import org.lareferencia.core.worker.validation.transformer.ImportEnrichments;
 import org.lareferencia.core.worker.validation.validator.ContentValidatorResult;
+import org.lareferencia.core.worker.validation.xpath.XPathOccurrenceSelector;
 import org.lareferencia.core.worker.validation.xpath.XPathEvaluation;
 import org.lareferencia.core.worker.validation.xpath.XPathEvaluator;
 import org.lareferencia.core.worker.validation.xpath.XPathRuleException;
@@ -92,6 +93,24 @@ public class RulePreviewService {
         var evaluator = new XPathEvaluator(request.namespaces() == null ? Map.of() : request.namespaces());
         var condition = evaluator.booleanExpression(request.applyWhen(), "applyWhen");
         return new ConditionResult(condition.test(parse(input).getDOMDocument()));
+    }
+
+    public record SelectionRequest(@NotBlank String identifier, @NotNull RuleSampleService.Version version,
+            @NotBlank String hash, @NotBlank String expression, Map<String, String> namespaces) {}
+    public record SelectionResult(int count, List<String> sample) {}
+
+    /** Show the selected elements independently of the unfinished rule's other settings. */
+    public SelectionResult previewSelection(long snapshotId, SelectionRequest request) {
+        var input = samples.loadForPreview(snapshotId, request.identifier(), request.version(), request.hash());
+        var selector = new XPathOccurrenceSelector();
+        selector.setExpression(request.expression());
+        selector.setNamespaces(request.namespaces());
+        var nodes = selector.select(parse(input), true);
+        return new SelectionResult(nodes.size(), nodes.stream().limit(10).map(node -> {
+            String text = node.getTextContent();
+            int end = text.offsetByCodePoints(0, Math.min(160, text.codePointCount(0, text.length())));
+            return end < text.length() ? text.substring(0, end) + "…" : text;
+        }).toList());
     }
 
     private static OAIRecordMetadata parse(RuleSampleService.PreviewInput input) {

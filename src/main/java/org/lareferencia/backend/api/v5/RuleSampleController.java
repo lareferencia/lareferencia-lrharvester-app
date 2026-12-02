@@ -41,6 +41,12 @@ public class RuleSampleController {
         return previews.run(id, request);
     }
 
+    @PostMapping("/snapshots/{id}/preview-selection")
+    public RulePreviewService.SelectionResult previewSelection(@PathVariable long id,
+            @Valid @RequestBody RulePreviewService.SelectionRequest request) {
+        return previews.previewSelection(id, request);
+    }
+
     @Operation(summary = "Test the applicability condition of a draft XPath rule",
             description = "Evaluates applyWhen on the selected original or published XML. "
                     + "The result indicates whether the rule applies to that record.")

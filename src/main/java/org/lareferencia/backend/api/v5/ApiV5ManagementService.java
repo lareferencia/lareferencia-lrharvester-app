@@ -71,6 +71,12 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 @Service
 public class ApiV5ManagementService {
+    // Older exports and clients may identify a rule by typeId without a Java class name.
+    private static final Map<String, String> PREVIOUS_RULE_TYPE_IDS = Map.of(
+            "validator--content-length-validator-rule-v5", "validator--content-length-validator-rule-xpath",
+            "validator--regex-content-validator-rule-v5", "validator--regex-content-validator-rule-xpath",
+            "transformer--remove-duplicate-occurrences-rule-v5", "transformer--remove-duplicate-occurrences-rule-xpath",
+            "transformer--remove-empty-occurrences-rule-v5", "transformer--remove-empty-occurrences-rule-xpath");
     private final NetworkRepository networks;
     private final NetworkSnapshotRepository snapshots;
     private final ValidatorRepository validators;
@@ -573,7 +579,8 @@ public class ApiV5ManagementService {
     }
 
     public RuleTypeResponse ruleType(String typeId, Locale locale) {
-        return ruleTypes(null, locale).stream().filter(type -> typeId.equals(type.typeId())).findFirst()
+        String canonicalId = canonicalRuleTypeId(typeId);
+        return ruleTypes(null, locale).stream().filter(type -> type.typeId().equals(canonicalId)).findFirst()
                 .orElseThrow(() -> notFound("RULE_TYPE_NOT_FOUND", "Rule type was not found"));
     }
 
@@ -829,11 +836,20 @@ public class ApiV5ManagementService {
             xpath.setQuantifier(quantifier);
             xpath.validateConfiguration();
         }
+        if (rule instanceof org.lareferencia.core.worker.validation.xpath.XPathSelectedRule selected) {
+            selected.getSelector().validateConfiguration();
+            if (rule instanceof org.lareferencia.core.worker.validation.validator.RegexContentValidatorRuleXPath regex
+                    && regex.getRegexString() == null) {
+                throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_CONFIGURATION_INVALID", "Enter a regular expression.");
+            }
+        }
         return new PreparedRule(json, rule);
     }
 
     private String resolveClassName(String kind, RuleRequest request) {
-        String fromType = request.typeId() == null ? null : ruleTypes(kind, schemas(kind)).stream().filter(t -> request.typeId().equals(t.typeId())).map(RuleTypeResponse::className).findFirst().orElse(null);
+        String typeId = canonicalRuleTypeId(request.typeId());
+        String fromType = typeId == null ? null : ruleTypes(kind, schemas(kind)).stream()
+                .filter(t -> t.typeId().equals(typeId)).map(RuleTypeResponse::className).findFirst().orElse(null);
         if (request.typeId() != null && fromType == null) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_TYPE_UNKNOWN", "Unknown typeId");
         String className = RuleTypeAliases.canonicalName(request.className());
         if (className != null && ruleTypes(kind, schemas(kind)).stream().noneMatch(t -> className.equals(t.className()))) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_CLASS_UNKNOWN", "Unknown className");
@@ -891,6 +907,9 @@ public class ApiV5ManagementService {
 
     private static String stringValue(Object value) {
         return value == null ? null : String.valueOf(value);
+    }
+    private static String canonicalRuleTypeId(String typeId) {
+        return typeId == null ? null : PREVIOUS_RULE_TYPE_IDS.getOrDefault(typeId, typeId);
     }
     private String typeId(String kind, String className) { return kind + "--" + className.substring(className.lastIndexOf('.') + 1).replaceAll("([a-z])([A-Z])", "$1-$2").toLowerCase(); }
 

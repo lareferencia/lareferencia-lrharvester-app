@@ -3,6 +3,7 @@ package org.lareferencia.backend.api.v5;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import java.nio.file.Path;
+import java.util.Locale;
 import java.util.Optional;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -16,6 +17,61 @@ import org.springframework.context.support.StaticMessageSource;
 import org.springframework.test.util.ReflectionTestUtils;
 
 class ApiV5ProfileCompatibilityTest {
+    @Test void previousXPathClassNamesAndTypeIdsStillLoadWithoutDuplicateCatalogEntries() throws Exception {
+        var mapper = new ObjectMapper();
+        var schemas = new ValidatorRuleSchemaService();
+        var labels = new org.springframework.context.support.ReloadableResourceBundleMessageSource();
+        labels.setBasename("file:config/i18n/messages");
+        labels.setFallbackToSystemLocale(false);
+        labels.setDefaultEncoding("UTF-8");
+        ReflectionTestUtils.setField(schemas, "messageSource", labels);
+        schemas.init();
+        var validators = mock(ValidatorRepository.class);
+        var transformers = mock(org.lareferencia.core.repository.jpa.TransformerRepository.class);
+        when(validators.save(any())).thenAnswer(call -> call.getArgument(0));
+        when(transformers.save(any())).thenAnswer(call -> call.getArgument(0));
+        var serializer = new RuleSerializer();
+        var management = new ApiV5ManagementService(null, null, validators, transformers, null, null, null, null,
+                schemas, serializer, mapper, null, null);
+        var catalog = management.ruleTypes(null, Locale.ROOT);
+        record OldRule(String kind, String classStem, String idStem) {}
+        for (var old : java.util.List.of(
+                new OldRule("validator", "ContentLengthValidatorRule", "content-length-validator-rule"),
+                new OldRule("validator", "RegexContentValidatorRule", "regex-content-validator-rule"),
+                new OldRule("transformer", "RemoveDuplicateOccurrencesRule", "remove-duplicate-occurrences-rule"),
+                new OldRule("transformer", "RemoveEmptyOccurrencesRule", "remove-empty-occurrences-rule"))) {
+            String classStem = "org.lareferencia.core.worker.validation." + old.kind() + "." + old.classStem();
+            String idStem = old.kind() + "--" + old.idStem();
+            var type = management.ruleType(idStem + "-v5", Locale.ROOT);
+            assertEquals(idStem + "-xpath", type.typeId());
+            assertEquals(classStem + "XPath", type.className());
+            assertEquals(type.className(), schemas.getSchemaForClass(classStem + "V5", Locale.ROOT).getClassName());
+            for (String language : java.util.List.of("es", "en", "pt")) {
+                var localized = management.ruleType(type.typeId(), Locale.forLanguageTag(language));
+                assertTrue(localized.name().endsWith(" · XPath"), localized.name());
+            }
+            assertEquals(1, catalog.stream().filter(entry -> entry.typeId().startsWith(idStem + "-")).count());
+
+            var configuration = mapper.createObjectNode().put("expression", "//dc:title");
+            if (old.classStem().startsWith("Regex")) configuration.put("regexString", ".+");
+            var stored = configuration.deepCopy().put("@class", classStem + "V5").toString();
+            boolean validator = old.kind().equals("validator");
+            Object restored = validator ? serializer.deserializeValidatorFromJsonString(stored)
+                    : serializer.deserializeTransformerFromJsonString(stored);
+            assertEquals(type.className(), restored.getClass().getName());
+
+            var export = mapper.createObjectNode().put("kind", old.kind());
+            export.putObject("configuration").put("name", "Profile").putArray("rules").addObject()
+                    .put("name", "Title").put("typeId", idStem + "-v5").put("className", classStem + "V5")
+                    .set("configuration", configuration);
+            var imported = validator ? management.importValidator(export).rules().get(0)
+                    : management.importTransformer(export).rules().get(0);
+            assertEquals(type.typeId(), imported.typeId());
+            assertEquals(type.className(), imported.className());
+            assertEquals(configuration, imported.configuration());
+        }
+    }
+
     @Test void roundTripsBothNodoCentralProfilesAndExecutesTheirDeclaredTitlePolicy() throws Exception {
         var mapper = new ObjectMapper();
         var schemas = new ValidatorRuleSchemaService();
