@@ -3,10 +3,14 @@ package org.lareferencia.backend.api.v5;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.lareferencia.backend.api.v5.RuleSampleService.Version.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
+import java.util.List;
+import org.lareferencia.core.worker.validation.xpath.XPathRuleException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.persistence.EntityManager;
 import org.lareferencia.core.worker.validation.RuleSerializer;
@@ -15,6 +19,8 @@ import org.springframework.context.support.StaticMessageSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.lareferencia.core.domain.Network;
 import org.lareferencia.core.domain.NetworkSnapshot;
 import org.lareferencia.core.domain.SnapshotStatus;
@@ -24,6 +30,9 @@ import org.lareferencia.core.repository.catalog.OAIRecordCatalogRepository;
 import org.lareferencia.core.repository.validation.RecordValidationRepository;
 import org.lareferencia.core.repository.validation.ValidationDatabaseManager;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.http.MediaType;
+import org.springframework.test.json.JsonCompareMode;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 class RuleSampleServiceTest {
     @TempDir Path store;
@@ -87,13 +96,16 @@ class RuleSampleServiceTest {
         assertThrows(ApiV5Exception.class, () -> samples.sample(1, null, ORIGINAL));
     }
 
-    private RulePreviewService previews() {
+    private ApiV5ManagementService management() {
         var schemas = new ValidatorRuleSchemaService();
         ReflectionTestUtils.setField(schemas, "messageSource", new StaticMessageSource());
         schemas.init();
-        var management = new ApiV5ManagementService(null, null, null, null, null, null, null, null,
+        return new ApiV5ManagementService(null, null, null, null, null, null, null, null,
                 schemas, new RuleSerializer(), mapper, null, null);
-        return new RulePreviewService(samples, management, store.toString());
+    }
+
+    private RulePreviewService previews() {
+        return new RulePreviewService(samples, management(), store.toString());
     }
 
     @Test void validatesThePublishedXmlWithTheUnsavedLimitsEvenForAnOptionalRule() throws Exception {
@@ -134,6 +146,78 @@ class RuleSampleServiceTest {
         var literal = mapper.valueToTree(service.run(1, draft)).at("/occurrences/0");
         assertFalse(literal.has("diagnostic"));
         assertEquals(missing.get("receivedValue"), literal.get("receivedValue"));
+    }
+
+    @Test void previewsXPathNodeSelectionAndSkippedRulesOnTheSameRecord() throws Exception {
+        snapshot.setStatus(SnapshotStatus.HARVESTING_FINISHED_VALID);
+        when(xml.getMetadata(any(), eq("before"))).thenReturn("<record><title>Title</title></record>");
+        var config = mapper.createObjectNode().put("mode", "NODE_COUNT")
+                .put("applyWhen", "boolean(/record)").put("expression", "/record/title");
+        var request = new RulePreviewService.Request("oai:test:1", ORIGINAL, "before",
+                "validator--xpath-validator-rule", config, true, "ONE_ONLY");
+        var service = previews();
+        var passed = (RulePreviewService.Validation) service.run(1, request);
+        assertTrue(passed.valid());
+        assertTrue(passed.applicable());
+        assertEquals(1, passed.xpath().nodeCount());
+        assertEquals(List.of("Title"), passed.xpath().sample());
+
+        config.put("applyWhen", "false()");
+        var skipped = (RulePreviewService.Validation) service.run(1, request);
+        assertFalse(skipped.applicable());
+        assertEquals(false, skipped.xpath().condition());
+        assertNull(skipped.xpath().nodeCount());
+        assertTrue(skipped.xpath().sample().isEmpty());
+    }
+
+    @Test void rejectsInvalidXPathBeforeSavingAndIdentifiesTheInputField() {
+        var config = mapper.createObjectNode().put("mode", "BOOLEAN").put("applyWhen", "boolean(")
+                .put("expression", "true()");
+        var rule = new ApiV5Dtos.RuleRequest(null, "validator--xpath-validator-rule", null, "Title", null,
+                true, "ONE_OR_MORE", null, config);
+        var profile = new ApiV5Dtos.ValidatorRequest("Test profile", null, List.of(rule));
+        var error = assertThrows(XPathRuleException.class, () -> management().createValidator(profile));
+        var response = new ApiV5ExceptionHandler().xpathRule(error);
+        assertEquals(422, response.getStatusCode().value());
+        assertEquals("applyWhen", response.getBody().getProperties().get("field"));
+        assertEquals("XPATH_INVALID_EXPRESSION", response.getBody().getProperties().get("code"));
+    }
+
+    @Test void previewsOnlyTheConditionAgainstTheRequestedXmlVersion() throws Exception {
+        database("validation", "CREATE TABLE record_validation (identifier_hash TEXT PRIMARY KEY, published_metadata_hash TEXT)",
+                "INSERT INTO record_validation VALUES ('2','after')");
+        when(xml.getMetadata(any(), eq("before"))).thenReturn("<record xmlns='urn:fixture'><type>book</type></record>");
+        when(xml.getMetadata(any(), eq("after"))).thenReturn("<record xmlns='urn:fixture'><type>article</type></record>");
+        var mvc = MockMvcBuilders.standaloneSetup(new RuleSampleController(samples, previews()))
+                .setControllerAdvice(new ApiV5ExceptionHandler()).build();
+        String path = "/api/v5/rule-samples/snapshots/1/preview-condition";
+        var draft = mapper.createObjectNode().put("identifier", "oai:test:1").put("version", "ORIGINAL")
+                .put("hash", "before").put("applyWhen", "/m:record/m:type = 'book'");
+        draft.putObject("namespaces").put("m", "urn:fixture");
+        mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(draft.toString()))
+                .andExpect(status().isOk()).andExpect(content().json("{\"applies\":true}", JsonCompareMode.STRICT));
+
+        draft.put("version", "PUBLISHED");
+        mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(draft.toString()))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("SAMPLE_CHANGED"));
+        draft.put("hash", "after");
+        mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(draft.toString()))
+                .andExpect(status().isOk()).andExpect(content().json("{\"applies\":false}", JsonCompareMode.STRICT));
+    }
+
+    @ParameterizedTest
+    @CsvSource(value = {
+            " | XPATH_CONDITION_REQUIRED",
+            "boolean( | XPATH_INVALID_EXPRESSION",
+            "boolean(/unknown:record) | XPATH_INVALID_EXPRESSION",
+            "/record | XPATH_RESULT_TYPE"
+    }, delimiter = '|')
+    void identifiesErrorsInTheStandaloneCondition(String condition, String code) {
+        snapshot.setStatus(SnapshotStatus.HARVESTING_FINISHED_VALID);
+        var request = new RulePreviewService.ConditionRequest("oai:test:1", ORIGINAL, "before", condition, null);
+        var error = assertThrows(XPathRuleException.class, () -> previews().previewCondition(1, request));
+        assertEquals(code, error.getCode());
+        assertEquals("applyWhen", error.getField());
     }
 
     @Test void repeatedTransformationsAlwaysStartFromTheStoredXml() throws Exception {

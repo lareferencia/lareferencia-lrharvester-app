@@ -1,7 +1,9 @@
 package org.lareferencia.backend.api.v5;
 
 import java.util.List;
+import io.swagger.v3.oas.annotations.Operation;
 import jakarta.validation.Valid;
+import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
@@ -37,5 +39,15 @@ public class RuleSampleController {
     @PostMapping("/snapshots/{id}/preview")
     public RulePreviewService.Result preview(@PathVariable long id, @Valid @RequestBody RulePreviewService.Request request) {
         return previews.run(id, request);
+    }
+
+    @Operation(summary = "Test the applicability condition of a draft XPath rule",
+            description = "Evaluates applyWhen on the selected original or published XML. "
+                    + "The result indicates whether the rule applies to that record.")
+    @PostMapping(path = "/snapshots/{id}/preview-condition", consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    public RulePreviewService.ConditionResult previewCondition(@PathVariable long id,
+            @Valid @RequestBody RulePreviewService.ConditionRequest request) {
+        return previews.previewCondition(id, request);
     }
 }

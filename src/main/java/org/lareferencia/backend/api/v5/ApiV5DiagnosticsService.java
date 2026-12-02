@@ -126,7 +126,8 @@ public class ApiV5DiagnosticsService {
         return new DiagnosticRecordResponse(item.getId(), item.getIdentifier(), item.getSnapshotId(), item.getOrigin(),
                 item.getSetSpec(), item.getMetadataPrefix(), item.getNetworkAcronym(), item.getRepositoryName(),
                 item.getInstitutionName(), item.getIsValid(), item.getIsTransformed(), item.getValidRulesList(),
-                item.getInvalidRulesList(), copy(item.getValidOccurrencesByRuleID()), copy(item.getInvalidOccurrencesByRuleID()));
+                item.getInvalidRulesList(), copy(item.getValidOccurrencesByRuleID()), copy(item.getInvalidOccurrencesByRuleID()),
+                item.getNotApplicableRuleIds());
     }
 
     private Map<String, List<String>> copy(Map<String, List<String>> source) {

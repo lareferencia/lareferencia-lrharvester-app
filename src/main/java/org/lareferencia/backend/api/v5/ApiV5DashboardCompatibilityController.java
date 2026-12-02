@@ -300,12 +300,12 @@ public class ApiV5DashboardCompatibilityController {
             String metadataPrefix, Boolean isValid, Boolean isTransformed,
             Map<String, List<String>> validOccurrencesByRuleID,
             Map<String, List<String>> invalidOccurrencesByRuleID,
-            List<String> validRulesID, List<String> invalidRulesID) {
+            List<String> validRulesID, List<String> invalidRulesID, List<String> notApplicableRulesID) {
         Record(ValidationStatObservation item) {
             this(item.getId(), item.getIdentifier(), item.getSnapshotId(), item.getOrigin(), item.getSetSpec(),
                     item.getMetadataPrefix(), item.getIsValid(), item.getIsTransformed(),
                     item.getValidOccurrencesByRuleID(), item.getInvalidOccurrencesByRuleID(),
-                    item.getValidRulesIDList(), item.getInvalidRulesIDList());
+                    item.getValidRulesIDList(), item.getInvalidRulesIDList(), item.getNotApplicableRuleIds());
         }
     }
 

@@ -161,7 +161,7 @@ public final class ApiV5Dtos {
             String setSpec, String metadataPrefix, String networkAcronym, String repositoryName,
             String institutionName, Boolean valid, Boolean transformed, List<String> validRuleIds,
             List<String> invalidRuleIds, Map<String, List<String>> validOccurrencesByRuleId,
-            Map<String, List<String>> invalidOccurrencesByRuleId) {
+            Map<String, List<String>> invalidOccurrencesByRuleId, List<String> notApplicableRuleIds) {
     }
 
     public record RuleOccurrenceItemResponse(String value, Integer count) {
