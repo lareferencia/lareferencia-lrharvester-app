@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.lareferencia.backend.api.v5.RuleSampleService.Version.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import java.nio.file.Files;
@@ -25,6 +26,7 @@ import org.lareferencia.core.domain.Network;
 import org.lareferencia.core.domain.NetworkSnapshot;
 import org.lareferencia.core.domain.SnapshotStatus;
 import org.lareferencia.core.metadata.IMetadataStore;
+import org.lareferencia.core.repository.jpa.ValidatorRepository;
 import org.lareferencia.core.repository.catalog.CatalogDatabaseManager;
 import org.lareferencia.core.repository.catalog.OAIRecordCatalogRepository;
 import org.lareferencia.core.repository.validation.RecordValidationRepository;
@@ -97,15 +99,59 @@ class RuleSampleServiceTest {
     }
 
     private ApiV5ManagementService management() {
+        return management(null);
+    }
+
+    private ApiV5ManagementService management(ValidatorRepository validators) {
         var schemas = new ValidatorRuleSchemaService();
         ReflectionTestUtils.setField(schemas, "messageSource", new StaticMessageSource());
         schemas.init();
-        return new ApiV5ManagementService(null, null, null, null, null, null, null, null,
+        return new ApiV5ManagementService(null, null, validators, null, null, null, null, null,
                 schemas, new RuleSerializer(), mapper, null, null);
     }
 
     private RulePreviewService previews() {
         return new RulePreviewService(samples, management(), store.toString());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+        "NOT campoMalEscrito|FIELD_EXPRESSION_OPERAND|campoMalEscrito|5",
+        "dc.title=%'['|FIELD_EXPRESSION_REGEX|dc.title=%'['|1"
+    })
+    void invalidFieldExpressionsReportTheSameFragmentOnPreviewAndSave(
+            String expression, String code, String fragment, int position) throws Exception {
+        var validators = mock(ValidatorRepository.class);
+        var profile = new org.lareferencia.core.domain.Validator();
+        var stored = new org.lareferencia.core.domain.ValidatorRule();
+        stored.setId(5L);
+        String original = mapper.createObjectNode().put("expression", "dc.type=='book'").toString();
+        stored.setJsonserialization(original);
+        profile.getRules().add(stored);
+        when(validators.findById(1L)).thenReturn(java.util.Optional.of(profile));
+        var management = management(validators);
+        var preview = new RuleSampleController(samples, new RulePreviewService(samples, management, store.toString()));
+        var mvc = MockMvcBuilders.standaloneSetup(preview, new ApiV5ManagementController(management, mapper))
+                .setControllerAdvice(new ApiV5ExceptionHandler()).build();
+
+        var rule = mapper.createObjectNode().put("typeId", "validator--field-expression-validator-rule");
+        rule.putObject("configuration").put("expression", expression);
+        var run = rule.deepCopy().put("identifier", "oai:test:1").put("version", "ORIGINAL").put("hash", "before");
+        var save = rule.deepCopy().put("name", "Draft");
+        for (var request : List.of(post("/api/v5/rule-samples/snapshots/1/preview").content(run.toString()),
+                post("/api/v5/validators/1/rules").content(save.toString()),
+                put("/api/v5/validators/1/rules/5").content(save.toString()))) {
+            mvc.perform(request.contentType(MediaType.APPLICATION_JSON))
+                    .andExpect(status().isUnprocessableEntity())
+                    .andExpect(jsonPath("$.field").value("expression"))
+                    .andExpect(jsonPath("$.code").value(code))
+                    .andExpect(jsonPath("$.parameters.fragment").value(fragment))
+                    .andExpect(jsonPath("$.parameters.position").value(position));
+        }
+        assertEquals(1, profile.getRules().size());
+        assertEquals(original, stored.getJsonserialization());
+        verify(validators, never()).save(any());
+        verify(validators, never()).flush();
     }
 
     @Test void validatesThePublishedXmlWithTheUnsavedLimitsEvenForAnOptionalRule() throws Exception {
@@ -126,6 +172,24 @@ class RuleSampleServiceTest {
         assertFalse(((RulePreviewService.Validation) service.run(1, draft)).valid());
         assertEquals("SAMPLE_CHANGED", assertThrows(ApiV5Exception.class,
                 () -> samples.loadForPreview(1, "oai:test:1", PUBLISHED, "before")).getCode());
+    }
+
+    @Test void returnsExplanationAndOccurrenceReferencesForTheUnsavedDraft() throws Exception {
+        snapshot.setStatus(SnapshotStatus.HARVESTING_FINISHED_VALID);
+        when(xml.getMetadata(any(), eq("before"))).thenReturn("""
+                <metadata><element name="dc"><element name="type"><element name="none">
+                <field name="value">book</field></element></element></element></metadata>
+                """);
+        var config = mapper.createObjectNode().put("expression",
+                "dc.type.*=='book' AND (dc.type.*=='article' OR NOT dc.editor.*=%'.+')");
+        var draft = new RulePreviewService.Request("oai:test:1", ORIGINAL, "before",
+                "validator--field-expression-validator-rule", config, true, "ONE_OR_MORE");
+        var response = mapper.valueToTree(previews().run(1, draft));
+        assertTrue(response.path("valid").asBoolean());
+        assertEquals("AND", response.at("/explanation/label").asText());
+        assertEquals(1, response.at("/explanation/children/1/children/0/values/offset").intValue());
+        assertEquals("book", response.at("/occurrences/1/receivedValue").asText());
+        assertFalse(response.at("/occurrences/1/valid").asBoolean());
     }
 
     @Test void distinguishesMissingFieldsFromMetadataContainingTheLegacyMessage() throws Exception {
@@ -177,7 +241,7 @@ class RuleSampleServiceTest {
                 true, "ONE_OR_MORE", null, config);
         var profile = new ApiV5Dtos.ValidatorRequest("Test profile", null, List.of(rule));
         var error = assertThrows(XPathRuleException.class, () -> management().createValidator(profile));
-        var response = new ApiV5ExceptionHandler().xpathRule(error);
+        var response = new ApiV5ExceptionHandler().ruleConfiguration(error);
         assertEquals(422, response.getStatusCode().value());
         assertEquals("applyWhen", response.getBody().getProperties().get("field"));
         assertEquals("XPATH_INVALID_EXPRESSION", response.getBody().getProperties().get("code"));

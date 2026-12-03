@@ -48,7 +48,7 @@ import org.lareferencia.core.worker.validation.RuleSchemaDefinition;
 import org.lareferencia.core.worker.validation.RuleSerializer;
 import org.lareferencia.core.worker.validation.RuleTypeAliases;
 import org.lareferencia.core.worker.validation.ValidatorRuleSchemaService;
-import org.lareferencia.core.worker.validation.xpath.XPathRuleException;
+import org.lareferencia.core.worker.validation.RuleConfigurationException;
 import org.lareferencia.core.worker.validation.QuantifierValues;
 import org.lareferencia.core.metadata.MDFormatTransformerService;
 import org.lareferencia.core.metadata.ISnapshotStore;
@@ -828,7 +828,7 @@ public class ApiV5ManagementService {
             var rule = ruleSerializer.deserializeTransformerFromJsonString(json);
             if (rule == null) throw new IllegalArgumentException("Rule serializer rejected configuration");
             return new PreparedRule(json, rule);
-        } catch (XPathRuleException e) {
+        } catch (RuleConfigurationException e) {
             throw e;
         } catch (Exception e) {
             throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_CONFIGURATION_INVALID", e.getMessage());

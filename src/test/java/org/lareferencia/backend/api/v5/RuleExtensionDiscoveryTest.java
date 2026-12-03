@@ -9,12 +9,38 @@ import java.util.Locale;
 import org.junit.jupiter.api.Test;
 import org.lareferencia.core.repository.catalog.OAIRecord;
 import org.lareferencia.core.worker.validation.RuleSerializer;
+import org.lareferencia.core.worker.validation.ValidatorRuleMeta;
 import org.lareferencia.core.worker.validation.ValidatorRuleSchemaService;
 import org.lareferencia.extensions.ExtensionProbe;
 import org.springframework.context.support.StaticMessageSource;
 import org.springframework.test.util.ReflectionTestUtils;
 
 class RuleExtensionDiscoveryTest {
+    @Test void servesEachBundledRulesOwnInstructionsAndExampleInEveryCatalogLanguage() throws Exception {
+        var schemas = new ValidatorRuleSchemaService();
+        ReflectionTestUtils.setField(schemas, "messageSource", new StaticMessageSource());
+        schemas.init();
+        var rules = new ApiV5ManagementService(null, null, null, null, null, null, null, null, schemas,
+                new RuleSerializer(), new ObjectMapper(), null, null);
+        for (String kind : List.of("validator", "transformer")) {
+            for (String language : List.of("es", "en", "pt")) {
+                var entries = rules.ruleTypes(kind, Locale.forLanguageTag(language));
+                assertFalse(entries.isEmpty());
+                for (var entry : entries) {
+                    var ruleClass = Class.forName(entry.className());
+                    if (ruleClass == ExtensionProbe.class) continue; // This fixture exercises legacy guidance.
+                    var doc = java.util.Arrays.stream(ruleClass.getAnnotation(ValidatorRuleMeta.class).documentation())
+                            .filter(item -> item.language().equals(language)).findFirst().orElseThrow();
+                    String context = entry.typeId() + " (" + language + ")";
+                    assertFalse(doc.usage().isBlank(), context);
+                    assertFalse(doc.example().isBlank(), context);
+                    assertEquals(doc.usage(), entry.guide().usage(), context);
+                    assertEquals(doc.example(), entry.guide().example(), context);
+                }
+            }
+        }
+    }
+
     @Test void discoversClassifiesAndPreviewsAnExtensionFromItsOwnDeclaration() {
         var schemas = new ValidatorRuleSchemaService();
         ReflectionTestUtils.setField(schemas, "messageSource", new StaticMessageSource());

@@ -14,11 +14,14 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import org.lareferencia.core.metadata.OAIRecordMetadata;
 import org.lareferencia.core.worker.validation.ITransformerRule;
+import org.lareferencia.core.worker.validation.ExplainsValidation;
+import org.lareferencia.core.worker.validation.EvaluationStep;
 import org.lareferencia.core.worker.validation.IValidatorRule;
 import org.lareferencia.core.worker.validation.validator.ContentValidatorResult;
 import org.lareferencia.core.worker.validation.xpath.XPathOccurrenceSelector;
 import org.lareferencia.core.worker.validation.xpath.XPathEvaluation;
 import org.lareferencia.core.worker.validation.xpath.XPathEvaluator;
+import org.lareferencia.core.worker.validation.RuleConfigurationException;
 import org.lareferencia.core.worker.validation.xpath.XPathRuleException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -45,7 +48,8 @@ public class RulePreviewService {
 
     public sealed interface Result permits Validation, Transformation {}
     public record Validation(boolean valid, boolean applicable, List<ContentValidatorResult> occurrences,
-            @JsonInclude(JsonInclude.Include.NON_NULL) XPathEvaluation xpath) implements Result {}
+            @JsonInclude(JsonInclude.Include.NON_NULL) XPathEvaluation xpath,
+            @JsonInclude(JsonInclude.Include.NON_NULL) EvaluationStep explanation) implements Result {}
     public record Transformation(String xml, boolean xmlChanged, String identifier) implements Result {}
 
     private final RuleSampleService samples;
@@ -65,15 +69,17 @@ public class RulePreviewService {
         OAIRecordMetadata metadata = parse(input);
         try {
             if (rule instanceof IValidatorRule validator) {
-                var result = validator.validate(metadata);
-                return new Validation(result.getValid(), result.isApplicable(), result.getResults(), result.getXPathEvaluation());
+                var preview = ExplainsValidation.preview(validator, metadata);
+                var result = preview.result();
+                return new Validation(result.getValid(), result.isApplicable(), result.getResults(),
+                        result.getXPathEvaluation(), preview.explanation());
             }
             String before = metadata.toString();
             ((ITransformerRule) rule).preview(store, input.snapshot(), input.record(), metadata);
             String after = metadata.toString();
             boolean changed = !Objects.equals(before, after);
             return new Transformation(changed ? after : input.xml(), changed, input.record().getIdentifier());
-        } catch (XPathRuleException e) {
+        } catch (RuleConfigurationException e) {
             throw e;
         } catch (Exception e) {
             throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_EXECUTION_FAILED",
