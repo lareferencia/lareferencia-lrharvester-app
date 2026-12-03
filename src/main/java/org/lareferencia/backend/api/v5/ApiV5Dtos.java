@@ -1,5 +1,8 @@
 package org.lareferencia.backend.api.v5;
 
+import org.lareferencia.core.worker.validation.RuleCapabilities;
+import org.lareferencia.core.worker.validation.RuleGuide;
+
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
@@ -116,7 +119,7 @@ public final class ApiV5Dtos {
      * JSON Schema form vocabulary rather than exposing the legacy Angular form.
      */
     public record RuleTypeResponse(String typeId, String kind, String className, String name, String help,
-            JsonNode schema, JsonNode uiSchema) {
+            JsonNode schema, JsonNode uiSchema, RuleCapabilities capabilities, RuleGuide guide) {
     }
 
     public record SnapshotResponse(Long id, Long networkId, Long previousSnapshotId, String status, String indexStatus,

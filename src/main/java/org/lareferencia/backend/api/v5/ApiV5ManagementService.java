@@ -48,7 +48,7 @@ import org.lareferencia.core.worker.validation.RuleSchemaDefinition;
 import org.lareferencia.core.worker.validation.RuleSerializer;
 import org.lareferencia.core.worker.validation.RuleTypeAliases;
 import org.lareferencia.core.worker.validation.ValidatorRuleSchemaService;
-import org.lareferencia.core.worker.validation.validator.XPathValidatorRule;
+import org.lareferencia.core.worker.validation.xpath.XPathRuleException;
 import org.lareferencia.core.worker.validation.QuantifierValues;
 import org.lareferencia.core.metadata.MDFormatTransformerService;
 import org.lareferencia.core.metadata.ISnapshotStore;
@@ -71,12 +71,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 @Service
 public class ApiV5ManagementService {
-    // Older exports and clients may identify a rule by typeId without a Java class name.
-    private static final Map<String, String> PREVIOUS_RULE_TYPE_IDS = Map.of(
-            "validator--content-length-validator-rule-v5", "validator--content-length-validator-rule-xpath",
-            "validator--regex-content-validator-rule-v5", "validator--regex-content-validator-rule-xpath",
-            "transformer--remove-duplicate-occurrences-rule-v5", "transformer--remove-duplicate-occurrences-rule-xpath",
-            "transformer--remove-empty-occurrences-rule-v5", "transformer--remove-empty-occurrences-rule-xpath");
     private final NetworkRepository networks;
     private final NetworkSnapshotRepository snapshots;
     private final ValidatorRepository validators;
@@ -579,7 +573,7 @@ public class ApiV5ManagementService {
     }
 
     public RuleTypeResponse ruleType(String typeId, Locale locale) {
-        String canonicalId = canonicalRuleTypeId(typeId);
+        String canonicalId = RuleTypeAliases.canonicalTypeId(typeId);
         return ruleTypes(null, locale).stream().filter(type -> type.typeId().equals(canonicalId)).findFirst()
                 .orElseThrow(() -> notFound("RULE_TYPE_NOT_FOUND", "Rule type was not found"));
     }
@@ -591,7 +585,7 @@ public class ApiV5ManagementService {
     public RuleConfigurationValidationResponse validateRuleConfiguration(String typeId,
             RuleConfigurationValidationRequest request) {
         RuleTypeResponse type = ruleType(typeId, Locale.ROOT);
-        serialize(type.kind(), type.className(), request.configuration());
+        prepareRule(type, request.configuration(), QuantifierValues.ONE_OR_MORE);
         return new RuleConfigurationValidationResponse(type.typeId(), type.className(), true);
     }
 
@@ -775,18 +769,19 @@ public class ApiV5ManagementService {
     }
 
     private ValidatorRule validatorRule(RuleRequest request) {
-        String className = resolveClassName("validator", request);
+        RuleTypeResponse type = resolveRuleType("validator", request);
         QuantifierValues quantifier = quantifier(request.quantifier());
-        String serialized = prepareRule("validator", className, request.configuration(), quantifier).json();
+        String serialized = prepareRule(type, request.configuration(), quantifier).json();
         ValidatorRule rule = new ValidatorRule(); rule.setName(request.name()); rule.setDescription(request.description()); rule.setMandatory(Boolean.TRUE.equals(request.mandatory()));
         rule.setQuantifier(quantifier);
         rule.setJsonserialization(serialized); return rule;
     }
 
     private TransformerRule transformerRule(RuleRequest request) {
-        String className = resolveClassName("transformer", request); TransformerRule rule = new TransformerRule();
+        RuleTypeResponse type = resolveRuleType("transformer", request);
+        TransformerRule rule = new TransformerRule();
         rule.setName(request.name()); rule.setDescription(request.description()); rule.setRunorder(request.runOrder() == null ? 0 : request.runOrder());
-        rule.setJsonserialization(serialize("transformer", className, request.configuration())); return rule;
+        rule.setJsonserialization(prepareRule(type, request.configuration(), null).json()); return rule;
     }
 
     private static QuantifierValues quantifier(String value) {
@@ -800,10 +795,9 @@ public class ApiV5ManagementService {
     Object instantiateDraft(String typeId, JsonNode configuration, Boolean mandatory, String quantifier) {
         var type = ruleType(typeId, Locale.ROOT);
         QuantifierValues draftQuantifier = "validator".equals(type.kind()) ? quantifier(quantifier) : null;
-        Object rule = prepareRule(type.kind(), type.className(), configuration, draftQuantifier).instance();
+        Object rule = prepareRule(type, configuration, draftQuantifier).instance();
         if (rule instanceof IValidatorRule validator) {
             validator.setMandatory(Boolean.TRUE.equals(mandatory));
-            validator.setQuantifier(draftQuantifier);
             validator.setStoreOccurrences(true);
         }
         return rule;
@@ -811,51 +805,47 @@ public class ApiV5ManagementService {
 
     private record PreparedRule(String json, Object instance) {}
 
-    private String serialize(String kind, String className, JsonNode configuration) {
-        return prepareRule(kind, className, configuration, QuantifierValues.ONE_OR_MORE).json();
-    }
-
-    private PreparedRule prepareRule(String kind, String className, JsonNode configuration, QuantifierValues quantifier) {
+    private PreparedRule prepareRule(RuleTypeResponse type, JsonNode configuration, QuantifierValues quantifier) {
         if (configuration == null || !configuration.isObject()) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_CONFIGURATION_INVALID", "configuration must be an object");
         ObjectNode node = ((ObjectNode) configuration).deepCopy();
-        node.put("@class", className);
-        // Omit the new default so an edited legacy profile still opens in the previous engine.
-        if (node.path("processAllOccurrences").isBoolean() && !node.get("processAllOccurrences").booleanValue()
-                && (org.lareferencia.core.worker.validation.transformer.FieldNameTranslateRule.class.getName().equals(className)
-                || org.lareferencia.core.worker.validation.transformer.FieldNameConditionalTranslateRule.class.getName().equals(className))) {
-            node.remove("processAllOccurrences");
-        }
-        String json;
-        Object rule;
-        try {
-            json = objectMapper.writeValueAsString(node);
-            rule = "validator".equals(kind) ? ruleSerializer.deserializeValidatorFromJsonString(json) : ruleSerializer.deserializeTransformerFromJsonString(json);
-            if (rule == null) throw new IllegalArgumentException("Rule serializer rejected configuration");
-        } catch (Exception exception) { throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_CONFIGURATION_INVALID", exception.getMessage()); }
-        if (rule instanceof XPathValidatorRule xpath) {
-            xpath.setQuantifier(quantifier);
-            xpath.validateConfiguration();
-        }
-        if (rule instanceof org.lareferencia.core.worker.validation.xpath.XPathSelectedRule selected) {
-            selected.getSelector().validateConfiguration();
-            if (rule instanceof org.lareferencia.core.worker.validation.validator.RegexContentValidatorRuleXPath regex
-                    && regex.getRegexString() == null) {
-                throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_CONFIGURATION_INVALID", "Enter a regular expression.");
+        node.put("@class", type.className());
+        // Keep the submitted shape, including legacy names and absent properties.
+        type.schema().path("properties").fields().forEachRemaining(field -> {
+            JsonNode property = field.getValue();
+            if (property.path("x-omit-default-on-write").asBoolean() && property.path("default").equals(node.get(field.getKey()))) {
+                node.remove(field.getKey());
             }
+        });
+        try {
+            String json = objectMapper.writeValueAsString(node);
+            if ("validator".equals(type.kind())) {
+                IValidatorRule rule = ruleSerializer.deserializeValidatorFromJsonString(json);
+                if (rule == null) throw new IllegalArgumentException("Rule serializer rejected configuration");
+                rule.setQuantifier(quantifier);
+                rule.validateConfiguration();
+                return new PreparedRule(json, rule);
+            }
+            var rule = ruleSerializer.deserializeTransformerFromJsonString(json);
+            if (rule == null) throw new IllegalArgumentException("Rule serializer rejected configuration");
+            return new PreparedRule(json, rule);
+        } catch (XPathRuleException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_CONFIGURATION_INVALID", e.getMessage());
         }
-        return new PreparedRule(json, rule);
     }
 
-    private String resolveClassName(String kind, RuleRequest request) {
-        String typeId = canonicalRuleTypeId(request.typeId());
-        String fromType = typeId == null ? null : ruleTypes(kind, schemas(kind)).stream()
-                .filter(t -> t.typeId().equals(typeId)).map(RuleTypeResponse::className).findFirst().orElse(null);
-        if (request.typeId() != null && fromType == null) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_TYPE_UNKNOWN", "Unknown typeId");
+    private RuleTypeResponse resolveRuleType(String kind, RuleRequest request) {
+        String typeId = RuleTypeAliases.canonicalTypeId(request.typeId());
         String className = RuleTypeAliases.canonicalName(request.className());
-        if (className != null && ruleTypes(kind, schemas(kind)).stream().noneMatch(t -> className.equals(t.className()))) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_CLASS_UNKNOWN", "Unknown className");
-        if (fromType != null && className != null && !fromType.equals(className)) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_TYPE_MISMATCH", "typeId and className do not match");
-        if (fromType == null && request.className() == null) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_TYPE_REQUIRED", "typeId or className is required");
-        return fromType == null ? className : fromType;
+        var catalog = ruleTypes(kind, schemas(kind));
+        var fromId = catalog.stream().filter(type -> type.typeId().equals(typeId)).findFirst();
+        var fromClass = catalog.stream().filter(type -> type.className().equals(className)).findFirst();
+        if (typeId != null && fromId.isEmpty()) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_TYPE_UNKNOWN", "Unknown typeId");
+        if (className != null && fromClass.isEmpty()) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_CLASS_UNKNOWN", "Unknown className");
+        if (fromId.isPresent() && fromClass.isPresent() && !fromId.equals(fromClass)) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_TYPE_MISMATCH", "typeId and className do not match");
+        return fromId.or(() -> fromClass).orElseThrow(() -> new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY,
+                "RULE_TYPE_REQUIRED", "typeId or className is required"));
     }
 
     private List<RuleSchemaDefinition> schemas(String kind) { return "validator".equals(kind) ? ruleSchemas.getAllValidatorSchemas(Locale.ROOT) : ruleSchemas.getAllTransformerSchemas(Locale.ROOT); }
@@ -897,8 +887,9 @@ public class ApiV5ManagementService {
             ArrayNode uiOrder = uiSchema.putArray("ui:order");
             order.forEach(uiOrder::add);
         }
-        return new RuleTypeResponse(typeId(kind, definition.getClassName()), kind, definition.getClassName(),
-                definition.getName(), help, objectMapper.valueToTree(definition.getSchema()), uiSchema);
+        return new RuleTypeResponse(RuleTypeAliases.typeId(kind, definition.getClassName()), kind, definition.getClassName(),
+                definition.getName(), help, objectMapper.valueToTree(definition.getSchema()), uiSchema,
+                definition.getCapabilities(), definition.getGuide());
     }
 
     private static String rjsfWidget(String legacyType) {
@@ -908,17 +899,12 @@ public class ApiV5ManagementService {
     private static String stringValue(Object value) {
         return value == null ? null : String.valueOf(value);
     }
-    private static String canonicalRuleTypeId(String typeId) {
-        return typeId == null ? null : PREVIOUS_RULE_TYPE_IDS.getOrDefault(typeId, typeId);
-    }
-    private String typeId(String kind, String className) { return kind + "--" + className.substring(className.lastIndexOf('.') + 1).replaceAll("([a-z])([A-Z])", "$1-$2").toLowerCase(); }
-
     NetworkResponse networkResponse(Network n) { return new NetworkResponse(n.getId(), Boolean.TRUE.equals(n.getPublished()), n.getAcronym(), n.getName(), n.getInstitutionName(), n.getInstitutionAcronym(), n.getOriginURL(), n.getMetadataPrefix(), n.getMetadataStoreSchema(), n.getSets(), n.getAttributes(), n.getProperties(), n.getScheduleCronExpression(), id(n.getPrevalidator()), id(n.getValidator()), id(n.getTransformer()), id(n.getSecondaryTransformer()), n.getTags().stream().sorted().toList()); }
     private ValidatorResponse validatorResponse(Validator v) { return new ValidatorResponse(v.getId(), v.getName(), v.getDescription(), v.getRules().stream().map(this::validatorRuleResponse).toList()); }
     private TransformerResponse transformerResponse(Transformer t) { return new TransformerResponse(t.getId(), t.getName(), t.getDescription(), t.getRules().stream().sorted(Comparator.comparing(TransformerRule::getRunorder)).map(this::transformerRuleResponse).toList()); }
     private RuleResponse validatorRuleResponse(ValidatorRule r) { return ruleResponse(r.getId(), r.getName(), r.getDescription(), r.getMandatory(), r.getQuantifier() == null ? null : r.getQuantifier().name(), null, r.getJsonserialization(), "validator"); }
     private RuleResponse transformerRuleResponse(TransformerRule r) { return ruleResponse(r.getId(), r.getName(), r.getDescription(), null, null, r.getRunorder(), r.getJsonserialization(), "transformer"); }
-    private RuleResponse ruleResponse(Long id, String name, String description, Boolean mandatory, String quantifier, Integer order, String json, String kind) { try { ObjectNode node = (ObjectNode) objectMapper.readTree(RuleTypeAliases.resolve(json)); String className = node.remove("@class").asText(); return new RuleResponse(id, typeId(kind, className), className, name, description, mandatory, quantifier, order, node); } catch (Exception exception) { throw new ApiV5Exception(HttpStatus.INTERNAL_SERVER_ERROR, "RULE_SERIALIZATION_INVALID", "Stored rule cannot be represented"); } }
+    private RuleResponse ruleResponse(Long id, String name, String description, Boolean mandatory, String quantifier, Integer order, String json, String kind) { try { ObjectNode node = (ObjectNode) objectMapper.readTree(RuleTypeAliases.resolve(json)); String className = node.remove("@class").asText(); return new RuleResponse(id, RuleTypeAliases.typeId(kind, className), className, name, description, mandatory, quantifier, order, node); } catch (Exception exception) { throw new ApiV5Exception(HttpStatus.INTERNAL_SERVER_ERROR, "RULE_SERIALIZATION_INVALID", "Stored rule cannot be represented"); } }
     private SnapshotResponse snapshotResponse(NetworkSnapshot s) { return new SnapshotResponse(s.getId(), s.getNetwork() == null ? null : s.getNetwork().getId(), s.getPreviousSnapshotId(), s.getStatus().name(), s.getIndexStatus().name(), ApiV5NetworkSummaryService.utc(s.getStartTime()), ApiV5NetworkSummaryService.utc(s.getLastIncrementalTime()), ApiV5NetworkSummaryService.utc(s.getEndTime()), s.getSize(), s.getValidSize(), s.getTransformedSize(), s.isDeleted(), s.getIndexingResults().results()); }
     public List<TaskManager.ExecutionSnapshot> executions() {
         return actions.getExecutor() instanceof LegacyNetworkActionExecutor legacy

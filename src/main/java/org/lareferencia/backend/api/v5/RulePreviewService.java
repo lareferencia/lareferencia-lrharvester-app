@@ -13,11 +13,8 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import org.lareferencia.core.metadata.OAIRecordMetadata;
-import org.lareferencia.core.util.PathUtils;
 import org.lareferencia.core.worker.validation.ITransformerRule;
 import org.lareferencia.core.worker.validation.IValidatorRule;
-import org.lareferencia.core.worker.validation.SQLiteEnrichmentEdition;
-import org.lareferencia.core.worker.validation.transformer.ImportEnrichments;
 import org.lareferencia.core.worker.validation.validator.ContentValidatorResult;
 import org.lareferencia.core.worker.validation.xpath.XPathOccurrenceSelector;
 import org.lareferencia.core.worker.validation.xpath.XPathEvaluation;
@@ -72,7 +69,7 @@ public class RulePreviewService {
                 return new Validation(result.getValid(), result.isApplicable(), result.getResults(), result.getXPathEvaluation());
             }
             String before = metadata.toString();
-            apply((ITransformerRule) rule, input, metadata);
+            ((ITransformerRule) rule).preview(store, input.snapshot(), input.record(), metadata);
             String after = metadata.toString();
             boolean changed = !Objects.equals(before, after);
             return new Transformation(changed ? after : input.xml(), changed, input.record().getIdentifier());
@@ -124,17 +121,4 @@ public class RulePreviewService {
         }
     }
 
-    private void apply(ITransformerRule rule, RuleSampleService.PreviewInput input, OAIRecordMetadata metadata) throws Exception {
-        if (rule instanceof ImportEnrichments enrichment) {
-            // The worker pins a read-only edition per run. A preview owns it for this request.
-            String network = input.snapshot().getNetwork().getAcronym();
-            var file = store.resolve(PathUtils.sanitizeNetworkAcronym(network)).resolve("enrichments").resolve(enrichment.getFilename());
-            try (var edition = new SQLiteEnrichmentEdition(file, network)) {
-                enrichment.bind(edition);
-                enrichment.transform(input.snapshot(), input.record(), metadata);
-            }
-        } else {
-            rule.transform(input.snapshot(), input.record(), metadata);
-        }
-    }
 }
