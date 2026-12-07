@@ -6,18 +6,21 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.transform.TransformerException;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import org.lareferencia.core.metadata.MedatadaDOMHelper;
 import org.lareferencia.core.metadata.OAIRecordMetadata;
 import org.lareferencia.core.worker.validation.ITransformerRule;
 import org.lareferencia.core.worker.validation.ExplainsValidation;
 import org.lareferencia.core.worker.validation.EvaluationStep;
 import org.lareferencia.core.worker.validation.IValidatorRule;
 import org.lareferencia.core.worker.validation.validator.ContentValidatorResult;
+import org.lareferencia.core.worker.validation.xpath.XPathElementSelector;
 import org.lareferencia.core.worker.validation.xpath.XPathOccurrenceSelector;
 import org.lareferencia.core.worker.validation.xpath.XPathEvaluation;
 import org.lareferencia.core.worker.validation.xpath.XPathEvaluator;
@@ -26,6 +29,7 @@ import org.lareferencia.core.worker.validation.xpath.XPathRuleException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.w3c.dom.Node;
 import org.xml.sax.InputSource;
 
 @Service
@@ -99,21 +103,43 @@ public class RulePreviewService {
     }
 
     public record SelectionRequest(@NotBlank String identifier, @NotNull RuleSampleService.Version version,
-            @NotBlank String hash, @NotBlank String expression, Map<String, String> namespaces) {}
+            @NotBlank String hash, @NotBlank String expression, Map<String, String> namespaces, boolean elementSelector) {
+        public SelectionRequest(String identifier, RuleSampleService.Version version, String hash,
+                String expression, Map<String, String> namespaces) {
+            this(identifier, version, hash, expression, namespaces, false);
+        }
+    }
     public record SelectionResult(int count, List<String> sample) {}
 
     /** Show the selected elements independently of the unfinished rule's other settings. */
     public SelectionResult previewSelection(long snapshotId, SelectionRequest request) {
         var input = samples.loadForPreview(snapshotId, request.identifier(), request.version(), request.hash());
+        if (request.elementSelector()) {
+            var selector = new XPathElementSelector();
+            selector.setExpression(request.expression());
+            selector.setNamespaces(request.namespaces());
+            var elements = selector.select(parse(input));
+            return new SelectionResult(elements.size(), elements.stream().limit(10).map(RulePreviewService::xmlSample).toList());
+        }
         var selector = new XPathOccurrenceSelector();
         selector.setExpression(request.expression());
         selector.setNamespaces(request.namespaces());
         var nodes = selector.select(parse(input), true);
-        return new SelectionResult(nodes.size(), nodes.stream().limit(10).map(node -> {
-            String text = node.getTextContent();
-            int end = text.offsetByCodePoints(0, Math.min(160, text.codePointCount(0, text.length())));
-            return end < text.length() ? text.substring(0, end) + "…" : text;
-        }).toList());
+        return new SelectionResult(nodes.size(), nodes.stream().limit(10)
+                .map(node -> abbreviate(node.getTextContent(), 160)).toList());
+    }
+
+    private static String xmlSample(Node element) {
+        try {
+            return abbreviate(MedatadaDOMHelper.Node2XMLString(element), 1000);
+        } catch (TransformerException e) {
+            throw new XPathRuleException("XPATH_EVALUATION_ERROR", "expression", "Could not render the selected XML.");
+        }
+    }
+
+    private static String abbreviate(String text, int limit) {
+        int end = text.offsetByCodePoints(0, Math.min(limit, text.codePointCount(0, text.length())));
+        return end < text.length() ? text.substring(0, end) + "…" : text;
     }
 
     private static OAIRecordMetadata parse(RuleSampleService.PreviewInput input) {
