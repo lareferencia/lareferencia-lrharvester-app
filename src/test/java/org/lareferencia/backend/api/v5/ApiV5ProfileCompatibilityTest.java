@@ -17,6 +17,20 @@ import org.springframework.context.support.StaticMessageSource;
 import org.springframework.test.util.ReflectionTestUtils;
 
 class ApiV5ProfileCompatibilityTest {
+    @Test void enrichmentEditorRequiresProducerFirst() {
+        var schemas = new ValidatorRuleSchemaService();
+        ReflectionTestUtils.setField(schemas, "messageSource", new StaticMessageSource());
+        schemas.init();
+        var catalog = new ApiV5ManagementService(null, null, null, null, null, null, null, null,
+                schemas, new RuleSerializer(), new ObjectMapper(), null, null);
+        var mapping = catalog.ruleType("transformer--import-enrichments", Locale.ROOT)
+                .schema().at("/properties/mappings/items");
+        var fields = new java.util.ArrayList<String>();
+        mapping.path("properties").fieldNames().forEachRemaining(fields::add);
+        assertEquals(java.util.List.of("producer", "source", "property", "destination"), fields);
+        assertTrue(mapping.path("required").toString().contains("\"producer\""));
+    }
+
     @Test void previousXPathClassNamesAndTypeIdsStillLoadWithoutDuplicateCatalogEntries() throws Exception {
         var mapper = new ObjectMapper();
         var schemas = new ValidatorRuleSchemaService();

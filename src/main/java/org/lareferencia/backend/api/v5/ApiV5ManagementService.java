@@ -827,6 +827,7 @@ public class ApiV5ManagementService {
             }
             var rule = ruleSerializer.deserializeTransformerFromJsonString(json);
             if (rule == null) throw new IllegalArgumentException("Rule serializer rejected configuration");
+            rule.validateDraft();
             return new PreparedRule(json, rule);
         } catch (RuleConfigurationException e) {
             throw e;
