@@ -15,6 +15,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import org.lareferencia.core.metadata.MedatadaDOMHelper;
 import org.lareferencia.core.metadata.OAIRecordMetadata;
+import org.lareferencia.core.worker.validation.transformer.ImportEnrichments;
 import org.lareferencia.core.worker.validation.ITransformerRule;
 import org.lareferencia.core.worker.validation.ExplainsValidation;
 import org.lareferencia.core.worker.validation.EvaluationStep;
@@ -54,7 +55,8 @@ public class RulePreviewService {
     public record Validation(boolean valid, boolean applicable, List<ContentValidatorResult> occurrences,
             @JsonInclude(JsonInclude.Include.NON_NULL) XPathEvaluation xpath,
             @JsonInclude(JsonInclude.Include.NON_NULL) EvaluationStep explanation) implements Result {}
-    public record Transformation(String xml, boolean xmlChanged, String identifier) implements Result {}
+    public record Transformation(String xml, boolean xmlChanged, String identifier,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<ImportEnrichments.Decision> enrichmentDecisions) implements Result {}
 
     private final RuleSampleService samples;
     private final ApiV5ManagementService rules;
@@ -82,7 +84,8 @@ public class RulePreviewService {
             ((ITransformerRule) rule).preview(store, input.snapshot(), input.record(), metadata);
             String after = metadata.toString();
             boolean changed = !Objects.equals(before, after);
-            return new Transformation(changed ? after : input.xml(), changed, input.record().getIdentifier());
+            return new Transformation(changed ? after : input.xml(), changed, input.record().getIdentifier(),
+                    rule instanceof ImportEnrichments enrichment ? enrichment.previewDecisions() : null);
         } catch (RuleConfigurationException e) {
             throw e;
         } catch (Exception e) {
