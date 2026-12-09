@@ -27,6 +27,9 @@ import org.lareferencia.core.domain.NetworkSnapshot;
 import org.lareferencia.core.domain.SnapshotStatus;
 import org.lareferencia.core.metadata.IMetadataStore;
 import org.lareferencia.core.repository.jpa.ValidatorRepository;
+import org.lareferencia.core.repository.jpa.NetworkSnapshotRepository;
+import org.lareferencia.core.worker.harvesting.HarvestingConfigurationStore;
+import org.springframework.mock.env.MockEnvironment;
 import org.lareferencia.core.repository.catalog.CatalogDatabaseManager;
 import org.lareferencia.core.repository.catalog.OAIRecordCatalogRepository;
 import org.lareferencia.core.repository.validation.RecordValidationRepository;
@@ -100,6 +103,33 @@ class RuleSampleServiceTest {
 
     private ApiV5ManagementService management() {
         return management(null);
+    }
+
+    @Test void resourceLinkPreviewUsesFirstActiveRecordOnlyForAnUnspecifiedIdentifier() throws Exception {
+        snapshot.setStatus(SnapshotStatus.HARVESTING_FINISHED_VALID);
+        ReflectionTestUtils.setField(snapshot.getNetwork(), "id", 1L);
+        var snapshots = mock(NetworkSnapshotRepository.class);
+        when(snapshots.findById(1L)).thenReturn(java.util.Optional.of(snapshot));
+        var harvests = mock(HarvestingConfigurationStore.class);
+        when(harvests.storedSchema(any())).thenReturn("xoai");
+        database("catalog", "UPDATE oai_record SET original_metadata_hash='second' WHERE id='2'");
+        when(xml.getMetadata(any(), eq("before"))).thenReturn("<url>https://example.org/first</url>");
+        when(xml.getMetadata(any(), eq("second"))).thenReturn("<url>https://example.org/second</url>");
+        var controller = new ResourceLinkConfigurationController(
+                new ResourceLinkService(new MockEnvironment(), harvests, samples), snapshots);
+        var mvc = MockMvcBuilders.standaloneSetup(controller).setControllerAdvice(new ApiV5ExceptionHandler()).build();
+        var draft = mapper.createObjectNode().put("snapshotId", 1L).put("networkId", 1L)
+                .put("format", "xoai").put("xpath", "/url");
+        String path = "/api/v5/resource-link-settings/preview";
+        for (String identifier : java.util.Arrays.asList(null, "", "   ", " oai:test:1 ")) {
+            if (identifier != null) draft.put("identifier", identifier);
+            String expected = identifier == null || identifier.isBlank() ? "first" : "second";
+            mvc.perform(post(path).accept(MediaType.APPLICATION_JSON).contentType(MediaType.APPLICATION_JSON).content(draft.toString()))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$[0]").value("https://example.org/" + expected));
+        }
+        draft.put("identifier", "oai:test:unknown");
+        mvc.perform(post(path).accept(MediaType.APPLICATION_JSON).contentType(MediaType.APPLICATION_JSON).content(draft.toString()))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("SAMPLE_NOT_FOUND"));
     }
 
     private ApiV5ManagementService management(ValidatorRepository validators) {

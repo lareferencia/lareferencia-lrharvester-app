@@ -35,7 +35,7 @@ import org.springframework.test.web.servlet.MockMvc;
         SpringDocPageableConfiguration.class, SpringDocSortConfiguration.class, SpringDocWebMvcConfiguration.class})
 @MockitoBean(types = {RuleSampleService.class, RulePreviewService.class, NetworkRepository.class,
         NetworkSnapshotRepository.class, IValidationStatisticsService.class, LocalAuthorizationService.class,
-        DateHelper.class, ApiV5DiagnosticsService.class})
+        DateHelper.class, ResourceLinkService.class, ApiV5DiagnosticsService.class})
 class ApiV5OpenApiTest {
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper mapper;

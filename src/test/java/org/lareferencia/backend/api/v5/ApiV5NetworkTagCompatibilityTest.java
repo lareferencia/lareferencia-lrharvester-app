@@ -40,13 +40,14 @@ class ApiV5NetworkTagCompatibilityTest {
     }
     NetworkRequest request(List<String> tags) {
         return new NetworkRequest("TEST", "Test", "Institution", null, false, "https://example.org/oai",
-                null, null, List.of(), Map.of(), Map.of(), null, null, null, null, null, tags);
+                null, null, List.of(), Map.of(), Map.of(), null, null, null, null, null, tags, null);
     }
     @Test void spreadsheetsDistinguishMissingTagsFromExplicitEmptyAndRoundTripTags() throws Exception {
         var repository = mock(NetworkRepository.class);
         Network network = new Network(); network.setAcronym("TEST"); network.setName("Test"); network.setInstitutionName("Institution");
         network.setOriginURL("https://example.org/oai"); network.setTags(new LinkedHashSet<>(List.of("piloto")));
         when(repository.findByAcronym("TEST")).thenReturn(network);
+        network.setResourceLinkXpaths(Map.of("xoai", "//url"));
         when(repository.findAll()).thenReturn(List.of(network));
         var management = mock(ApiV5ManagementService.class);
         when(management.replaceNetwork(any(), any())).thenReturn(response());
@@ -55,20 +56,20 @@ class ApiV5NetworkTagCompatibilityTest {
                 mock(ApiV5AttributeProfileService.class), mock(org.lareferencia.core.task.NetworkActionConfigurationService.class),
                 mock(org.lareferencia.core.task.ApplicationActionCatalogService.class), mock(NetworkActionkManager.class), new ObjectMapper());
         service.importXlsx(file(null), ImportMode.UPSERT, "admin");
-        verify(management).replaceNetwork(any(), argThat(request -> request.tags() == null));
+        verify(management).replaceNetwork(any(), argThat(request -> request.tags() == null && request.resourceLinkXpaths() == null));
         clearInvocations(management);
         service.importXlsx(file("[]"), ImportMode.UPSERT, "admin");
         verify(management).replaceNetwork(any(), argThat(request -> request.tags().isEmpty()));
         clearInvocations(management);
         byte[] bytes = service.exportXlsx();
         service.importXlsx(new MockMultipartFile("file", "sources.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", bytes), ImportMode.UPSERT, "admin");
-        verify(management).replaceNetwork(any(), argThat(request -> request.tags().equals(List.of("piloto"))));
+        verify(management).replaceNetwork(any(), argThat(request -> request.tags().equals(List.of("piloto")) && request.resourceLinkXpaths().equals(Map.of("xoai", "//url"))));
         assertEquals(1, service.validate(file("invalid"), ImportMode.UPSERT).invalidRows());
         assertEquals(1, service.validate(file("[123]"), ImportMode.UPSERT).invalidRows());
     }
     NetworkResponse response() {
         return new NetworkResponse(1L, false, "TEST", "Test", "Institution", null, "https://example.org/oai",
-            "oai_dc", "xoai", List.of(), Map.of(), Map.of(), null, null, null, null, null, List.of("piloto"));
+            "oai_dc", "xoai", List.of(), Map.of(), Map.of(), null, null, null, null, null, List.of("piloto"), Map.of());
     }
     MockMultipartFile file(String tags) throws Exception {
         try (var book = new XSSFWorkbook(); var out = new java.io.ByteArrayOutputStream()) {

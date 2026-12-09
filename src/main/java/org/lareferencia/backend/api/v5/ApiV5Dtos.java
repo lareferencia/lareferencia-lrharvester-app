@@ -31,7 +31,7 @@ public final class ApiV5Dtos {
             String institutionAcronym, String originUrl, String metadataPrefix, String metadataStoreSchema,
             List<String> sets, Map<String, Object> attributes, Map<String, Boolean> properties,
             String scheduleCronExpression, Long prevalidatorId, Long validatorId, Long transformerId,
-            Long secondaryTransformerId, List<String> tags) {
+            Long secondaryTransformerId, List<String> tags, Map<String, String> resourceLinkXpaths) {
     }
 
     public record NetworkSummaryResponse(Long id, boolean published, String acronym, String name,
@@ -50,7 +50,7 @@ public final class ApiV5Dtos {
             String institutionAcronym, Boolean published, @NotBlank String originUrl, String metadataPrefix,
             String metadataStoreSchema, List<String> sets, Map<String, Object> attributes,
             Map<String, Boolean> properties, String scheduleCronExpression, Long prevalidatorId, Long validatorId,
-            Long transformerId, Long secondaryTransformerId, List<String> tags) {
+            Long transformerId, Long secondaryTransformerId, List<String> tags, Map<String, String> resourceLinkXpaths) {
         public NetworkRequest(String acronym, String name, String institutionName, String institutionAcronym,
                 Boolean published, String originUrl, String metadataPrefix, String metadataStoreSchema,
                 List<String> sets, Map<String, Object> attributes, Map<String, Boolean> properties,
@@ -58,7 +58,7 @@ public final class ApiV5Dtos {
                 Long secondaryTransformerId) {
             this(acronym, name, institutionName, institutionAcronym, published, originUrl, metadataPrefix,
                 metadataStoreSchema, sets, attributes, properties, scheduleCronExpression, prevalidatorId,
-                validatorId, transformerId, secondaryTransformerId, null);
+                validatorId, transformerId, secondaryTransformerId, null, null);
         }
     }
 

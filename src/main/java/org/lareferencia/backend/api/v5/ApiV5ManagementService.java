@@ -2,6 +2,8 @@ package org.lareferencia.backend.api.v5;
 
 import static org.lareferencia.backend.api.v5.ApiV5Dtos.*;
 
+import org.lareferencia.core.metadata.ResourceLinkSelectors;
+
 import java.net.URI;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -679,8 +681,14 @@ public class ApiV5ManagementService {
         network.setInstitutionAcronym(request.institutionAcronym()); network.setPublished(Boolean.TRUE.equals(request.published()));
         network.setOriginURL(request.originUrl()); network.setMetadataPrefix(defaultValue(request.metadataPrefix(), "oai_dc"));
         network.setMetadataStoreSchema(defaultValue(request.metadataStoreSchema(), "xoai")); network.setSets(request.sets() == null ? new ArrayList<>() : new ArrayList<>(request.sets()));
+        try {
+            network.setResourceLinkXpaths(ResourceLinkSelectors.forUpdate(network.getResourceLinkXpaths(),
+                    request.resourceLinkXpaths(), request.attributes()));
+        } catch (IllegalArgumentException error) {
+            throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RESOURCE_XPATH_INVALID", error.getMessage());
+        }
         attributeProfiles.validateReference(request.attributes());
-        network.setAttributes(request.attributes() == null ? new HashMap<>() : new HashMap<>(request.attributes()));
+        network.setAttributes(ResourceLinkSelectors.profileAttributes(request.attributes()));
         network.setProperties(request.properties() == null ? new HashMap<>() : new HashMap<>(request.properties()));
         network.setScheduleCronExpression(blankToNull(request.scheduleCronExpression())); network.setPrevalidator(optionalValidator(request.prevalidatorId()));
         network.setValidator(optionalValidator(request.validatorId())); network.setTransformer(optionalTransformer(request.transformerId())); network.setSecondaryTransformer(optionalTransformer(request.secondaryTransformerId()));
@@ -900,7 +908,7 @@ public class ApiV5ManagementService {
     private static String stringValue(Object value) {
         return value == null ? null : String.valueOf(value);
     }
-    NetworkResponse networkResponse(Network n) { return new NetworkResponse(n.getId(), Boolean.TRUE.equals(n.getPublished()), n.getAcronym(), n.getName(), n.getInstitutionName(), n.getInstitutionAcronym(), n.getOriginURL(), n.getMetadataPrefix(), n.getMetadataStoreSchema(), n.getSets(), n.getAttributes(), n.getProperties(), n.getScheduleCronExpression(), id(n.getPrevalidator()), id(n.getValidator()), id(n.getTransformer()), id(n.getSecondaryTransformer()), n.getTags().stream().sorted().toList()); }
+    NetworkResponse networkResponse(Network n) { return new NetworkResponse(n.getId(), Boolean.TRUE.equals(n.getPublished()), n.getAcronym(), n.getName(), n.getInstitutionName(), n.getInstitutionAcronym(), n.getOriginURL(), n.getMetadataPrefix(), n.getMetadataStoreSchema(), n.getSets(), n.getAttributes(), n.getProperties(), n.getScheduleCronExpression(), id(n.getPrevalidator()), id(n.getValidator()), id(n.getTransformer()), id(n.getSecondaryTransformer()), n.getTags().stream().sorted().toList(), n.getResourceLinkXpaths()); }
     private ValidatorResponse validatorResponse(Validator v) { return new ValidatorResponse(v.getId(), v.getName(), v.getDescription(), v.getRules().stream().map(this::validatorRuleResponse).toList()); }
     private TransformerResponse transformerResponse(Transformer t) { return new TransformerResponse(t.getId(), t.getName(), t.getDescription(), t.getRules().stream().sorted(Comparator.comparing(TransformerRule::getRunorder)).map(this::transformerRuleResponse).toList()); }
     private RuleResponse validatorRuleResponse(ValidatorRule r) { return ruleResponse(r.getId(), r.getName(), r.getDescription(), r.getMandatory(), r.getQuantifier() == null ? null : r.getQuantifier().name(), null, r.getJsonserialization(), "validator"); }

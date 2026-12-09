@@ -1,11 +1,9 @@
 package org.lareferencia.backend.api.v5;
 
-import java.io.StringReader;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.transform.TransformerException;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -31,7 +29,6 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.w3c.dom.Node;
-import org.xml.sax.InputSource;
 
 @Service
 public class RulePreviewService {
@@ -146,14 +143,7 @@ public class RulePreviewService {
     }
 
     private static OAIRecordMetadata parse(RuleSampleService.PreviewInput input) {
-        try {
-            var factory = DocumentBuilderFactory.newDefaultNSInstance();
-            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-            var dom = factory.newDocumentBuilder().parse(new InputSource(new StringReader(input.xml())));
-            return new OAIRecordMetadata(input.record().getIdentifier(), dom);
-        } catch (Exception e) {
-            throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "SAMPLE_XML_INVALID", "Cannot parse the selected XML.");
-        }
+        return new OAIRecordMetadata(input.record().getIdentifier(), StoredMetadataXml.parse(input.xml()));
     }
 
 }

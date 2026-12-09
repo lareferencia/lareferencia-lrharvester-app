@@ -51,15 +51,18 @@ public class ApiV5DashboardCompatibilityController {
     private final DateHelper dates;
     private final ApiV5DiagnosticsService diagnostics;
 
+    private final ResourceLinkService resourceLinks;
+
     public ApiV5DashboardCompatibilityController(NetworkRepository networks, NetworkSnapshotRepository snapshots,
             IValidationStatisticsService statistics, LocalAuthorizationService authorization, DateHelper dates,
-            ApiV5DiagnosticsService diagnostics) {
+            ApiV5DiagnosticsService diagnostics, ResourceLinkService resourceLinks) {
         this.networks = networks;
         this.snapshots = snapshots;
         this.statistics = statistics;
         this.authorization = authorization;
         this.dates = dates;
         this.diagnostics = diagnostics;
+        this.resourceLinks = resourceLinks;
     }
 
     @GetMapping("/harvesting/source/list")
@@ -206,6 +209,18 @@ public class ApiV5DashboardCompatibilityController {
     @GetMapping(value = "/validation/source/{acronym}/{snapshotId}/metadata", produces = MediaType.APPLICATION_JSON_VALUE)
     public HistoricalXml metadata(@PathVariable String acronym, @PathVariable Long snapshotId,
             @RequestParam(required = false) String identifier, Authentication authentication) {
+        requireReportRecord(acronym, snapshotId, identifier, authentication);
+        return new HistoricalXml(diagnostics.historicalXml(snapshotId, identifier));
+    }
+
+    @GetMapping("/validation/source/{acronym}/{snapshotId}/resource-links")
+    public List<String> resourceLinks(@PathVariable String acronym, @PathVariable Long snapshotId,
+            @RequestParam String identifier, Authentication authentication) {
+        NetworkSnapshot snapshot = requireReportRecord(acronym, snapshotId, identifier, authentication);
+        return resourceLinks.resolve(snapshot, identifier);
+    }
+
+    private NetworkSnapshot requireReportRecord(String acronym, Long snapshotId, String identifier, Authentication authentication) {
         NetworkSnapshot snapshot = snapshot(acronym, snapshotId, authentication);
         if (identifier == null || identifier.isBlank())
             throw new ApiV5Exception(HttpStatus.BAD_REQUEST, "IDENTIFIER_REQUIRED", "identifier is required");
@@ -218,7 +233,7 @@ public class ApiV5DashboardCompatibilityController {
         } catch (ValidationStatisticsException exception) {
             throw diagnosticFailure(exception);
         }
-        return new HistoricalXml(diagnostics.historicalXml(snapshotId, identifier));
+        return snapshot;
     }
 
     public record HistoricalXml(String xml) {}

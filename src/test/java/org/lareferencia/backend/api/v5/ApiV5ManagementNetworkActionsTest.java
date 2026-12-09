@@ -28,7 +28,7 @@ class ApiV5ManagementNetworkActionsTest {
 
         var created = service.createNetwork(new ApiV5Dtos.NetworkRequest("PY", "Paraguay", "Institution",
                 "INST", true, "https://example.org/oai", "xoai", "xoai", List.of(), null, null,
-                null, null, null, null, null, List.of()));
+                null, null, null, null, null, List.of(), null));
 
         assertEquals(26L, created.id());
         var saved = org.mockito.ArgumentCaptor.forClass(Network.class);

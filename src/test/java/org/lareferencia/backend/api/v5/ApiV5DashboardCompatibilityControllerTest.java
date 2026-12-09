@@ -31,7 +31,7 @@ class ApiV5DashboardCompatibilityControllerTest {
     private final LocalAuthorizationService authorization = mock(LocalAuthorizationService.class);
     private final Authentication authentication = mock(Authentication.class);
     private final ApiV5DashboardCompatibilityController controller =
-            new ApiV5DashboardCompatibilityController(networks, snapshots, statistics, authorization, new DateHelper(), null);
+            new ApiV5DashboardCompatibilityController(networks, snapshots, statistics, authorization, new DateHelper(), null, null);
 
     @Test
     void listFiltersBeforePaging() {
