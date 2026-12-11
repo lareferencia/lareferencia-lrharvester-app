@@ -112,7 +112,7 @@ public class EnrichmentReferenceController {
                 }
                 try (var query = db.prepareStatement("""
                         SELECT c.identifier FROM results r JOIN items i ON i.id=r.item
-                        JOIN catalog.oai_record c ON c.id=i.catalog_id AND c.original_metadata_hash=i.metadata_hash
+                        JOIN catalog.oai_record c ON c.id=i.catalog_id
                         WHERE c.deleted=0 AND r.producer=? AND EXISTS
                           (SELECT 1 FROM result_occurrences l JOIN occurrences o ON o.id=l.occurrence
                            WHERE l.result=r.id AND o.target=?) LIMIT 1

@@ -38,7 +38,7 @@ class EnrichmentReferenceControllerTest {
         try (var db = DriverManager.getConnection("jdbc:sqlite:" + dir2.resolve("catalog.db")); var sql = db.createStatement()) {
             sql.execute("CREATE TABLE oai_record(id,original_metadata_hash,deleted,identifier)");
             sql.execute("INSERT INTO oai_record VALUES('id','older',0,'oai:test')");
-            assertTrue(controller.example(1, "qa.sqlite", "ford", "field").isEmpty());
+            assertEquals("oai:test", controller.example(1, "qa.sqlite", "ford", "field").orElseThrow().identifier());
             sql.execute("UPDATE oai_record SET original_metadata_hash='hash',deleted=1");
             assertTrue(controller.example(1, "qa.sqlite", "rights", "license").isEmpty());
             sql.execute("UPDATE oai_record SET deleted=0");
