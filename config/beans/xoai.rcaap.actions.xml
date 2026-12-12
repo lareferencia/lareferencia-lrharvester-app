@@ -109,6 +109,11 @@
 
 		<property name="executeDeletion" value="true" />
 		<property name="executeIndexing" value="false" />
+		<property name="indexerUrls">
+			<map>
+				<entry key="rcaapXoaiIndexerWorker" value="${xoai.solr.url}"/>
+			</map>
+		</property>
 	</bean>
 
 

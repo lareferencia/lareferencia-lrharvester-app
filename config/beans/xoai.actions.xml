@@ -103,12 +103,16 @@
 	</bean>
 
 
-	<bean id="xoaiDeleteWorker" class="org.lareferencia.core.worker.indexing.FullUnindexerWorker"
+	<!-- Keep the original bean type so existing installation-level parameters remain valid. -->
+	<bean id="xoaiDeleteWorker" class="org.lareferencia.core.worker.indexing.IndexerWorker"
 		scope="prototype">
 		<constructor-arg value="${xoai.solr.url}"/>
 		<property name="serialLaneId" value="2"/>
 		<property name="solrNetworkIDField" value="item.collections"/>
 		<property name="solrRecordIDField" value="item.handle"/>
+		<property name="solrRecordIDValue" value="identifier"/>
+		<property name="executeDeletion" value="true"/>
+		<property name="executeIndexing" value="false"/>
 		<property name="indexerUrls">
 			<map>
 				<entry key="xoaiIndexerWorker" value="${xoai.solr.url}"/>

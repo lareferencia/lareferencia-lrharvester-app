@@ -25,6 +25,7 @@ import org.apache.solr.client.solrj.SolrQuery;
 import org.apache.solr.client.solrj.impl.HttpSolrClient;
 import org.apache.solr.client.solrj.request.schema.FieldTypeDefinition;
 import org.apache.solr.client.solrj.request.schema.SchemaRequest;
+import org.apache.solr.common.SolrInputDocument;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -161,8 +162,10 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
             new SchemaRequest.AddFieldType(vectorType).process(client);
             new SchemaRequest.AddField(Map.of("name", "test_vector", "type", "test_vector_type",
                     "stored", true, "indexed", true)).process(client);
-            new SchemaRequest.AddField(Map.of("name", "network_acronym_str", "type", "string",
-                    "stored", true, "indexed", true)).process(client);
+            for (String field : List.of("network_acronym_str", "item.collections")) {
+                new SchemaRequest.AddField(Map.of("name", field, "type", "string",
+                        "stored", true, "indexed", true)).process(client);
+            }
         }
     }
 
@@ -181,6 +184,46 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
     private static HttpSolrClient solrClient() {
         return new HttpSolrClient.Builder("http://" + solr.getHost() + ":"
                 + solr.getMappedPort(8983) + "/solr/biblio").build();
+    }
+
+    @Test
+    void xoaiDeleteOnlyWorkerCommitsAndPreservesOtherNetworks() throws Exception {
+        Network network = snapshot.getNetwork();
+        String id = network.getAcronym() + "_xoai";
+        var transformer = metadataTransformerService.getMDTransformer(network.getMetadataStoreSchema(), "provider");
+        when(transformer.transformToString(any())).thenReturn("<doc><field name='id'>" + id
+                + "</field><field name='item.collections'>" + network.getAcronym() + "</field></doc>");
+
+        // Both workers use the disposable Solr collection, never a deployment URL.
+        try (HttpSolrClient client = solrClient()) {
+            var other = new SolrInputDocument();
+            other.addField("id", id + "_other");
+            other.addField("item.collections", network.getAcronym() + "OTHER");
+            client.add(other);
+            var publish = context.getBean("xoaiIndexerWorker", IndexerWorker.class);
+            publish.setSolrUrl(client.getBaseURL());
+            publish.setRunningContext(new NetworkRunningContext(network, "XOAI_INDEXING_ACTION", null));
+            publish.run();
+            var query = new SolrQuery("id:" + id);
+            assertEquals(1L, client.query(query).getResults().getNumFound());
+            assertEquals(SnapshotIndexStatus.INDEXED, indexing.workerStatus(snapshot.getId(), "xoaiIndexerWorker"));
+
+            var delete = context.getBean("xoaiDeleteWorker", IndexerWorker.class);
+            delete.setSolrUrl(client.getBaseURL());
+            delete.setRunningContext(new NetworkRunningContext(network, "XOAI_DELETE_ACTION", null));
+            delete.run();
+            assertEquals(0L, client.query(query).getResults().getNumFound());
+            assertEquals(1L, client.query(new SolrQuery("id:" + id + "_other")).getResults().getNumFound());
+            assertEquals(SnapshotIndexStatus.UNKNOWN, indexing.workerStatus(snapshot.getId(), "xoaiIndexerWorker"));
+
+            var retry = context.getBean("xoaiIndexerWorker", IndexerWorker.class);
+            retry.setSolrUrl(client.getBaseURL());
+            retry.setRunningContext(new NetworkRunningContext(network, "XOAI_INDEXING_ACTION", null));
+            retry.setIncremental(true);
+            retry.run();
+            assertEquals(1L, client.query(query).getResults().getNumFound());
+            assertEquals(SnapshotIndexStatus.INDEXED, indexing.workerStatus(snapshot.getId(), "xoaiIndexerWorker"));
+        }
     }
 
     @Test
