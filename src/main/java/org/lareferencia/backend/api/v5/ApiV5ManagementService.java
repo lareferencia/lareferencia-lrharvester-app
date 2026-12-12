@@ -56,7 +56,7 @@ import org.lareferencia.core.worker.validation.QuantifierValues;
 import org.lareferencia.core.metadata.MDFormatTransformerService;
 import org.lareferencia.core.metadata.ISnapshotStore;
 import org.lareferencia.core.metadata.MetadataOrphanAnalysisService;
-import org.lareferencia.core.metadata.SnapshotMetadata;
+import org.lareferencia.core.metadata.SnapshotRetention;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -154,16 +154,12 @@ public class ApiV5ManagementService {
      * operator can inspect cleanup impact without endangering a recent attempt.
      */
     public MetadataCleanupPreviewResponse previewMetadataCleanup(Long networkId) {
-        Network network = requireNetwork(networkId);
-        Long lgk = snapshotStore.findLastGoodKnownSnapshot(network);
-        Long lastHarvested = snapshotStore.findLastHarvestingSnapshot(network);
-        if (lgk == null) throw new ApiV5Exception(HttpStatus.CONFLICT, "METADATA_CLEANUP_NO_LGK",
+        requireNetwork(networkId);
+        var retention = SnapshotRetention.select(snapshotStore, networkId);
+        if (retention.protectedIds().isEmpty()) throw new ApiV5Exception(HttpStatus.CONFLICT, "METADATA_CLEANUP_NO_LGK",
                 "The source has no last good known snapshot");
-        List<Long> ids = new ArrayList<>(); ids.add(lgk);
-        if (lastHarvested != null && !lastHarvested.equals(lgk)) ids.add(lastHarvested);
         try {
-            List<SnapshotMetadata> protectedSnapshots = ids.stream().map(snapshotStore::getSnapshotMetadata).toList();
-            MetadataOrphanAnalysisService.MetadataOrphanAnalysis analysis = metadataOrphans.analyze(protectedSnapshots);
+            var analysis = metadataOrphans.analyze(retention.protectedSnapshots(snapshotStore));
             return new MetadataCleanupPreviewResponse(networkId, analysis.protectedSnapshotIds(),
                     analysis.oaiReferences(), analysis.validationReferences(), analysis.metadataEntriesScanned(),
                     analysis.orphanCandidates(), analysis.falsePositiveProbability());
