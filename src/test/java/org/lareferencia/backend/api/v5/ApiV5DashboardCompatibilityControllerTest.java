@@ -106,6 +106,32 @@ class ApiV5DashboardCompatibilityControllerTest {
     }
 
     @Test
+    void dateRangeOnlyHidesDeletedSnapshotsWhenRequested() {
+        var dates = new DateHelper();
+        dates.setDateTimeFormatters(java.util.Set.of(new org.lareferencia.core.util.date.YearMonthDayDateFormatter()));
+        var api = new ApiV5DashboardCompatibilityController(networks, snapshots, statistics, authorization, dates, null, null);
+        Network network = mock(Network.class);
+        when(network.getId()).thenReturn(1L);
+        when(networks.findByAcronym("BR")).thenReturn(network);
+        var day = java.time.LocalDate.of(2026, 12, 1);
+        var from = day.atStartOfDay();
+        var to = day.atTime(java.time.LocalTime.MAX);
+        var page = PageRequest.of(0, 10, org.springframework.data.domain.Sort.by("endTime").descending());
+        var valid = org.lareferencia.core.domain.SnapshotStatus.VALID;
+        var available = new NetworkSnapshot();
+        available.setStatus(valid);
+        var deleted = new NetworkSnapshot();
+        deleted.setStatus(valid);
+        deleted.setDeleted(true);
+        when(snapshots.findByNetworkAndStatusAndDeletedFalseAndEndTimeBetween(network, valid, from, to, page))
+                .thenReturn(new PageImpl<>(List.of(available)));
+        when(snapshots.findByNetworkAndStatusAndEndTimeBetween(network, valid, from, to, page))
+                .thenReturn(new PageImpl<>(List.of(available, deleted)));
+        assertEquals(1, api.historyBetween("BR", day.toString(), day.toString(), page, true, authentication).getTotalElements());
+        assertEquals(2, api.historyBetween("BR", day.toString(), day.toString(), page, false, authentication).getTotalElements());
+    }
+
+    @Test
     void legacyBooleanPropertyNamesArePreserved() throws Exception {
         ObjectMapper mapper = new ObjectMapper();
         var source = new ApiV5DashboardCompatibilityController.Source(1L, "Name", "ONE", null, null,

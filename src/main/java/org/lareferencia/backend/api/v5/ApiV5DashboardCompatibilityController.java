@@ -95,7 +95,8 @@ public class ApiV5DashboardCompatibilityController {
 
     @GetMapping("/harvesting/source/{acronym}/history/{startDate}/{endDate}")
     public Page<Harvest> historyBetween(@PathVariable String acronym, @PathVariable String startDate,
-            @PathVariable String endDate, Pageable pageable, Authentication authentication) {
+            @PathVariable String endDate, Pageable pageable,
+            @RequestParam(defaultValue = "false") boolean availableOnly, Authentication authentication) {
         Network network = network(acronym, authentication);
         LocalDateTime from;
         LocalDateTime to;
@@ -104,6 +105,10 @@ public class ApiV5DashboardCompatibilityController {
             to = dates.parseDate(endDate).toLocalDate().atTime(LocalTime.MAX);
         } catch (RuntimeException exception) {
             throw new ApiV5Exception(HttpStatus.BAD_REQUEST, "INVALID_DATE", "Invalid history date range");
+        }
+        if (availableOnly) {
+            return snapshots.findByNetworkAndStatusAndDeletedFalseAndEndTimeBetween(network, SnapshotStatus.VALID,
+                    from, to, historyPage(pageable)).map(Harvest::new);
         }
         return snapshots.findByNetworkAndStatusAndEndTimeBetween(network, SnapshotStatus.VALID,
                 from, to, historyPage(pageable)).map(Harvest::new);
