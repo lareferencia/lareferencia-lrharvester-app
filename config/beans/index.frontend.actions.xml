@@ -115,7 +115,13 @@
 		
 		<property name="solrNetworkIDField" value="network_acronym_str"/>
 		<property name="solrRecordIDField" value="id"/>
-		
+		<property name="indexerUrls">
+			<map>
+				<entry key="frontendIndexerWorker" value="${frontend.solr.url}"/>
+				<entry key="semanticIndexerWorker" value="${semantic.solr.url:${frontend.solr.url}}"/>
+				<entry key="semanticDbIndexerWorker" value="${indexing.embeddings.solr-url:${frontend.solr.url}}"/>
+			</map>
+		</property>
 	</bean>
 	
 	
