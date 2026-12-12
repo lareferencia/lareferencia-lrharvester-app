@@ -34,7 +34,12 @@ import org.w3c.dom.Node;
 public class RulePreviewService {
     public record Request(@NotBlank String identifier, @NotNull RuleSampleService.Version version,
             @NotBlank String hash, @NotBlank String typeId, @NotNull JsonNode configuration,
-            Boolean mandatory, String quantifier) {}
+            Boolean mandatory, String quantifier, String profileName, String ruleName) {
+        public Request(String identifier, RuleSampleService.Version version, String hash, String typeId,
+                JsonNode configuration, Boolean mandatory, String quantifier) {
+            this(identifier, version, hash, typeId, configuration, mandatory, quantifier, null, null);
+        }
+    }
 
     public record ConditionRequest(
             @Schema(requiredMode = Schema.RequiredMode.REQUIRED, description = "OAI-PMH identifier of the loaded record.")
@@ -67,8 +72,9 @@ public class RulePreviewService {
     }
 
     public Result run(long snapshotId, Request request) {
+        Object rule = rules.instantiateDraft(request.typeId(), request.configuration(), request.mandatory(), request.quantifier(),
+                request.profileName(), request.ruleName());
         var input = samples.loadForPreview(snapshotId, request.identifier(), request.version(), request.hash());
-        Object rule = rules.instantiateDraft(request.typeId(), request.configuration(), request.mandatory(), request.quantifier());
         OAIRecordMetadata metadata = parse(input);
         try {
             if (rule instanceof IValidatorRule validator) {

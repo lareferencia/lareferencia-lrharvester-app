@@ -24,11 +24,46 @@ class ApiV5ProfileCompatibilityTest {
         var catalog = new ApiV5ManagementService(null, null, null, null, null, null, null, null,
                 schemas, new RuleSerializer(), new ObjectMapper(), null, null);
         var mapping = catalog.ruleType("transformer--import-enrichments", Locale.ROOT)
-                .schema().at("/properties/mappings/items");
+                .schema().at("/properties/fields/items");
         var fields = new java.util.ArrayList<String>();
         mapping.path("properties").fieldNames().forEachRemaining(fields::add);
-        assertEquals(java.util.List.of("producer", "source", "property", "destination"), fields);
+        assertEquals(java.util.List.of("producer", "source", "property", "destination", "condition"), fields);
         assertTrue(mapping.path("required").toString().contains("\"producer\""));
+    }
+
+    @Test void rejectsLegacyEnrichmentsOnImportAndPreviewWithProfileAndRuleNames() {
+        var mapper = new ObjectMapper();
+        var schemas = new ValidatorRuleSchemaService();
+        ReflectionTestUtils.setField(schemas, "messageSource", new StaticMessageSource());
+        schemas.init();
+        var transformers = mock(org.lareferencia.core.repository.jpa.TransformerRepository.class);
+        var management = new ApiV5ManagementService(null, null, null, transformers, null, null, null, null,
+                schemas, new RuleSerializer(), mapper, null, null);
+        var configuration = mapper.createObjectNode().put("filename", "edition.sqlite");
+        configuration.putArray("mappings");
+        String type = "transformer--import-enrichments";
+        var export = mapper.createObjectNode().put("kind", "transformer");
+        export.putObject("configuration").put("name", "National").putArray("rules").addObject()
+                .put("name", "Rights").put("typeId", type).set("configuration", configuration);
+        var importError = assertThrows(RuleConfigurationException.class, () -> management.importTransformer(export));
+        var legacy = mapper.createObjectNode().put("name", "National");
+        var serialized = configuration.deepCopy().put("@class",
+                "org.lareferencia.core.worker.validation.transformer.ImportEnrichments");
+        legacy.putArray("rules").addObject().put("name", "Rights").put("jsonserialization", serialized.toString());
+        var legacyError = assertThrows(RuleConfigurationException.class, () -> management.importTransformer(legacy));
+        verifyNoInteractions(transformers);
+        var samples = mock(RuleSampleService.class);
+        var preview = new RulePreviewService(samples, management, ".");
+        var request = new RulePreviewService.Request("id", RuleSampleService.Version.ORIGINAL, "hash", type,
+                configuration, null, null, "National", "Rights");
+        var previewError = assertThrows(RuleConfigurationException.class, () -> preview.run(1, request));
+        verifyNoInteractions(samples);
+        for (var error : java.util.List.of(importError, legacyError, previewError)) {
+            assertEquals("ENRICHMENT_LEGACY_FORMAT", error.getCode());
+            assertEquals("National", error.getParameters().get("profile"));
+            assertEquals("Rights", error.getParameters().get("rule"));
+            assertEquals("mappings", error.getParameters().get("keys"));
+        }
     }
 
     @Test void previousXPathClassNamesAndTypeIdsStillLoadWithoutDuplicateCatalogEntries() throws Exception {

@@ -51,6 +51,7 @@ import org.lareferencia.core.worker.validation.RuleSerializer;
 import org.lareferencia.core.worker.validation.RuleTypeAliases;
 import org.lareferencia.core.worker.validation.ValidatorRuleSchemaService;
 import org.lareferencia.core.worker.validation.RuleConfigurationException;
+import org.lareferencia.core.worker.validation.transformer.ImportEnrichments;
 import org.lareferencia.core.worker.validation.QuantifierValues;
 import org.lareferencia.core.metadata.MDFormatTransformerService;
 import org.lareferencia.core.metadata.ISnapshotStore;
@@ -58,6 +59,7 @@ import org.lareferencia.core.metadata.MetadataOrphanAnalysisService;
 import org.lareferencia.core.metadata.SnapshotMetadata;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.support.CronExpression;
 import org.springframework.stereotype.Service;
@@ -226,7 +228,7 @@ public class ApiV5ManagementService {
     }
 
     public PageResponse<ValidatorResponse> listValidators(int page, int size) {
-        Page<Validator> result = validators.findAll(PageRequest.of(page, size));
+        Page<Validator> result = validators.findAll(PageRequest.of(page, size, Sort.by("id")));
         return new PageResponse<>(result.map(this::validatorResponse).toList(), result.getNumber(), result.getSize(),
                 result.getTotalElements(), result.getTotalPages());
     }
@@ -323,7 +325,7 @@ public class ApiV5ManagementService {
     }
 
     public PageResponse<TransformerResponse> listTransformers(int page, int size) {
-        Page<Transformer> result = transformers.findAll(PageRequest.of(page, size));
+        Page<Transformer> result = transformers.findAll(PageRequest.of(page, size, Sort.by("id")));
         return new PageResponse<>(result.map(this::transformerResponse).toList(), result.getNumber(), result.getSize(),
                 result.getTotalElements(), result.getTotalPages());
     }
@@ -384,6 +386,11 @@ public class ApiV5ManagementService {
         Transformer source = requireTransformer(id); Transformer copy = new Transformer();
         copy.setName(source.getName() + " - copy"); copy.setDescription(source.getDescription());
         for (TransformerRule rule : source.getRules()) {
+            var stored = transformerRuleResponse(rule);
+            if (ImportEnrichments.class.getName().equals(stored.className())) {
+                // A clone is a new profile and must satisfy the current enrichment format.
+                prepareRule(ruleType(stored.typeId(), Locale.ROOT), stored.configuration(), null, source.getName(), rule.getName());
+            }
             TransformerRule duplicate = new TransformerRule(); duplicate.setName(rule.getName()); duplicate.setDescription(rule.getDescription());
             duplicate.setRunorder(rule.getRunorder()); duplicate.setJsonserialization(rule.getJsonserialization()); copy.getRules().add(duplicate);
         }
@@ -448,7 +455,7 @@ public class ApiV5ManagementService {
     public RuleResponse addTransformerRule(Long id, RuleRequest request) {
         requireNewRule(request);
         Transformer transformer = lockTransformer(id);
-        TransformerRule rule = transformerRule(request);
+        TransformerRule rule = transformerRule(transformer, request);
         transformer.getRules().add(rule);
         transformers.flush(); return transformerRuleResponse(rule);
     }
@@ -468,7 +475,7 @@ public class ApiV5ManagementService {
         // Read the tail under the profile lock so concurrent copies cannot interleave.
         Transformer destination = lockTransformer(id);
         drafts.forEach(this::requireNewRule);
-        List<TransformerRule> copies = drafts.stream().map(this::transformerRule).toList();
+        List<TransformerRule> copies = drafts.stream().map(draft -> transformerRule(destination, draft)).toList();
         int lastPosition = destination.getRules().stream().mapToInt(TransformerRule::getRunorder).max().orElse(-1);
         for (TransformerRule copy : copies) {
             lastPosition = Math.incrementExact(lastPosition);
@@ -497,7 +504,7 @@ public class ApiV5ManagementService {
         Transformer transformer = requireTransformer(transformerId);
         TransformerRule existing = transformer.getRules().stream().filter(rule -> ruleId.equals(rule.getId())).findFirst()
                 .orElseThrow(() -> notFound("RULE_NOT_FOUND", "Rule was not found"));
-        TransformerRule replacement = transformerRule(request);
+        TransformerRule replacement = transformerRule(transformer, request);
         existing.setName(replacement.getName()); existing.setDescription(replacement.getDescription()); existing.setRunorder(replacement.getRunorder()); existing.setJsonserialization(replacement.getJsonserialization());
         transformers.save(transformer); return transformerRuleResponse(existing);
     }
@@ -587,7 +594,7 @@ public class ApiV5ManagementService {
     public RuleConfigurationValidationResponse validateRuleConfiguration(String typeId,
             RuleConfigurationValidationRequest request) {
         RuleTypeResponse type = ruleType(typeId, Locale.ROOT);
-        prepareRule(type, request.configuration(), QuantifierValues.ONE_OR_MORE);
+        prepareRule(type, request.configuration(), QuantifierValues.ONE_OR_MORE, request.profileName(), request.ruleName());
         return new RuleConfigurationValidationResponse(type.typeId(), type.className(), true);
     }
 
@@ -729,13 +736,13 @@ public class ApiV5ManagementService {
         Set<Long> retained = new HashSet<>(); List<TransformerRule> desired = new ArrayList<>();
         for (RuleRequest request : source) {
             TransformerRule target;
-            if (request.id() == null) target = transformerRule(request);
+            if (request.id() == null) target = transformerRule(transformer, request);
             else {
                 if (creating) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_ID_NOT_ALLOWED", "New transformers cannot contain rule ids");
                 target = existing.get(request.id());
                 if (target == null) rejectForeignTransformerRule(request.id());
                 if (!retained.add(request.id())) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_ID_DUPLICATED", "A rule id appears more than once");
-                copyTransformerRule(target, transformerRule(request));
+                copyTransformerRule(target, transformerRule(transformer, request));
             }
             desired.add(target);
         }
@@ -779,17 +786,17 @@ public class ApiV5ManagementService {
     private ValidatorRule validatorRule(RuleRequest request) {
         RuleTypeResponse type = resolveRuleType("validator", request);
         QuantifierValues quantifier = quantifier(request.quantifier());
-        String serialized = prepareRule(type, request.configuration(), quantifier).json();
+        String serialized = prepareRule(type, request.configuration(), quantifier, null, request.name()).json();
         ValidatorRule rule = new ValidatorRule(); rule.setName(request.name()); rule.setDescription(request.description()); rule.setMandatory(Boolean.TRUE.equals(request.mandatory()));
         rule.setQuantifier(quantifier);
         rule.setJsonserialization(serialized); return rule;
     }
 
-    private TransformerRule transformerRule(RuleRequest request) {
+    private TransformerRule transformerRule(Transformer transformer, RuleRequest request) {
         RuleTypeResponse type = resolveRuleType("transformer", request);
         TransformerRule rule = new TransformerRule();
         rule.setName(request.name()); rule.setDescription(request.description()); rule.setRunorder(request.runOrder() == null ? 0 : request.runOrder());
-        rule.setJsonserialization(prepareRule(type, request.configuration(), null).json()); return rule;
+        rule.setJsonserialization(prepareRule(type, request.configuration(), null, transformer.getName(), request.name()).json()); return rule;
     }
 
     private static QuantifierValues quantifier(String value) {
@@ -800,10 +807,11 @@ public class ApiV5ManagementService {
         }
     }
 
-    Object instantiateDraft(String typeId, JsonNode configuration, Boolean mandatory, String quantifier) {
+    Object instantiateDraft(String typeId, JsonNode configuration, Boolean mandatory, String quantifier,
+            String profileName, String ruleName) {
         var type = ruleType(typeId, Locale.ROOT);
         QuantifierValues draftQuantifier = "validator".equals(type.kind()) ? quantifier(quantifier) : null;
-        Object rule = prepareRule(type, configuration, draftQuantifier).instance();
+        Object rule = prepareRule(type, configuration, draftQuantifier, profileName, ruleName).instance();
         if (rule instanceof IValidatorRule validator) {
             validator.setMandatory(Boolean.TRUE.equals(mandatory));
             validator.setStoreOccurrences(true);
@@ -813,7 +821,8 @@ public class ApiV5ManagementService {
 
     private record PreparedRule(String json, Object instance) {}
 
-    private PreparedRule prepareRule(RuleTypeResponse type, JsonNode configuration, QuantifierValues quantifier) {
+    private PreparedRule prepareRule(RuleTypeResponse type, JsonNode configuration, QuantifierValues quantifier,
+            String profileName, String ruleName) {
         if (configuration == null || !configuration.isObject()) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_CONFIGURATION_INVALID", "configuration must be an object");
         ObjectNode node = ((ObjectNode) configuration).deepCopy();
         node.put("@class", type.className());
@@ -833,7 +842,7 @@ public class ApiV5ManagementService {
                 rule.validateConfiguration();
                 return new PreparedRule(json, rule);
             }
-            var rule = ruleSerializer.deserializeTransformerFromJsonString(json);
+            var rule = ruleSerializer.deserializeTransformerFromJsonString(json, profileName, ruleName);
             if (rule == null) throw new IllegalArgumentException("Rule serializer rejected configuration");
             rule.validateDraft();
             return new PreparedRule(json, rule);

@@ -86,7 +86,7 @@ public final class ApiV5Dtos {
     public record RuleOrderRequest(@NotEmpty List<@Positive Long> ruleIds) {
     }
 
-    public record RuleConfigurationValidationRequest(@NotNull JsonNode configuration) {
+    public record RuleConfigurationValidationRequest(@NotNull JsonNode configuration, String profileName, String ruleName) {
     }
 
     /** Result of validating a rule configuration without changing persisted state. */
