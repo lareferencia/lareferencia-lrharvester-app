@@ -109,12 +109,13 @@
                 return lrf:clean($value)
             )[. != '']"/>
 
+        <!-- Preserve the discovery order in allfields. Sort only the display text. -->
         <xsl:variable name="descriptions" as="xs:string*" select="
             distinct-values(
-                for $value in $dc/doc:element[@name='description']
-                    //doc:element[not(@name='provenance')]//doc:field[@name='value'] except $enrichmentValues
+                for $value in $dc/doc:element[@name='description']//doc:field[@name='value']
+                    [not(ancestor::doc:element[@name='provenance'])] except $enrichmentValues
                 return lrf:clean($value)
-            )[. != '']"/>
+            )[. != ''][not(matches(., '^(Submitted by|Made available in DSpace|Approved for|Tribunal\s*:|No[.] of bitstreams)', 'i'))]"/>
 
         <xsl:variable name="dateValues" as="xs:string*" select="
             distinct-values(
@@ -254,7 +255,12 @@
             </xsl:for-each>
 
             <xsl:if test="exists($descriptions)">
-                <field name="description"><xsl:value-of select="$descriptions[1]"/></field>
+                <xsl:variable name="orderedDescriptions" as="xs:string*">
+                    <xsl:perform-sort select="$descriptions">
+                        <xsl:sort select="string-length(.)" data-type="number" order="descending" stable="yes"/>
+                    </xsl:perform-sort>
+                </xsl:variable>
+                <field name="description"><xsl:value-of select="string-join($orderedDescriptions, '&#10;&#10;')"/></field>
             </xsl:if>
 
             <xsl:for-each select="$dateValues">
