@@ -81,7 +81,7 @@ class ApiV5DiagnosticsSQLiteTest {
         var xmlStore = mock(IMetadataStore.class);
         when(xmlStore.getMetadata(metadata, "xml-a")).thenReturn("<historical/>");
         var service = new ApiV5DiagnosticsService(snapshots, null, stats, xmlStore, store, auth);
-        var compat = new ApiV5DashboardCompatibilityController(null, snapshots, stats, auth, null, service);
+        var compat = new ApiV5DashboardCompatibilityController(null, snapshots, stats, auth, null, service, null);
         mvc = MockMvcBuilders.standaloneSetup(compat, new ApiV5DiagnosticsController(service))
                 .setControllerAdvice(new ApiV5ExceptionHandler()).build();
     }

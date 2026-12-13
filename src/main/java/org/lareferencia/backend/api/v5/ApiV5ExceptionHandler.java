@@ -11,6 +11,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.lareferencia.core.task.ApplicationActionPolicyException;
+import org.lareferencia.core.worker.validation.RuleConfigurationException;
 
 @RestControllerAdvice(basePackages = "org.lareferencia.backend.api.v5")
 public class ApiV5ExceptionHandler {
@@ -44,6 +45,14 @@ public class ApiV5ExceptionHandler {
         problem.setProperty("violations", exception.getConstraintViolations().stream()
                 .map(error -> java.util.Map.of("field", error.getPropertyPath().toString(), "message", error.getMessage())).toList());
         return ResponseEntity.unprocessableEntity().contentType(org.springframework.http.MediaType.APPLICATION_PROBLEM_JSON).body(problem);
+    }
+
+    @ExceptionHandler(RuleConfigurationException.class)
+    ResponseEntity<ProblemDetail> ruleConfiguration(RuleConfigurationException exception) {
+        ProblemDetail result = problem(HttpStatus.UNPROCESSABLE_ENTITY, exception.getCode(), exception.getMessage());
+        result.setProperty("field", exception.getField());
+        if (!exception.getParameters().isEmpty()) result.setProperty("parameters", exception.getParameters());
+        return ResponseEntity.unprocessableEntity().contentType(org.springframework.http.MediaType.APPLICATION_PROBLEM_JSON).body(result);
     }
 
     @ExceptionHandler(IllegalArgumentException.class)

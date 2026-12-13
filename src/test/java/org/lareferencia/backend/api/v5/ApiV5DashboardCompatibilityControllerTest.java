@@ -31,7 +31,7 @@ class ApiV5DashboardCompatibilityControllerTest {
     private final LocalAuthorizationService authorization = mock(LocalAuthorizationService.class);
     private final Authentication authentication = mock(Authentication.class);
     private final ApiV5DashboardCompatibilityController controller =
-            new ApiV5DashboardCompatibilityController(networks, snapshots, statistics, authorization, new DateHelper(), null);
+            new ApiV5DashboardCompatibilityController(networks, snapshots, statistics, authorization, new DateHelper(), null, null);
 
     @Test
     void listFiltersBeforePaging() {
@@ -103,6 +103,32 @@ class ApiV5DashboardCompatibilityControllerTest {
         assertEquals(HttpStatus.NOT_FOUND, assertThrows(ApiV5Exception.class,
                 () -> controller.summary("PA", 4L, null, authentication)).getStatus());
         org.mockito.Mockito.verifyNoInteractions(statistics);
+    }
+
+    @Test
+    void dateRangeOnlyHidesDeletedSnapshotsWhenRequested() {
+        var dates = new DateHelper();
+        dates.setDateTimeFormatters(java.util.Set.of(new org.lareferencia.core.util.date.YearMonthDayDateFormatter()));
+        var api = new ApiV5DashboardCompatibilityController(networks, snapshots, statistics, authorization, dates, null, null);
+        Network network = mock(Network.class);
+        when(network.getId()).thenReturn(1L);
+        when(networks.findByAcronym("BR")).thenReturn(network);
+        var day = java.time.LocalDate.of(2026, 12, 1);
+        var from = day.atStartOfDay();
+        var to = day.atTime(java.time.LocalTime.MAX);
+        var page = PageRequest.of(0, 10, org.springframework.data.domain.Sort.by("endTime").descending());
+        var valid = org.lareferencia.core.domain.SnapshotStatus.VALID;
+        var available = new NetworkSnapshot();
+        available.setStatus(valid);
+        var deleted = new NetworkSnapshot();
+        deleted.setStatus(valid);
+        deleted.setDeleted(true);
+        when(snapshots.findByNetworkAndStatusAndDeletedFalseAndEndTimeBetween(network, valid, from, to, page))
+                .thenReturn(new PageImpl<>(List.of(available)));
+        when(snapshots.findByNetworkAndStatusAndEndTimeBetween(network, valid, from, to, page))
+                .thenReturn(new PageImpl<>(List.of(available, deleted)));
+        assertEquals(1, api.historyBetween("BR", day.toString(), day.toString(), page, true, authentication).getTotalElements());
+        assertEquals(2, api.historyBetween("BR", day.toString(), day.toString(), page, false, authentication).getTotalElements());
     }
 
     @Test

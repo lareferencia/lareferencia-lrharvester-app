@@ -115,7 +115,13 @@
 		
 		<property name="solrNetworkIDField" value="network_acronym_str"/>
 		<property name="solrRecordIDField" value="id"/>
-		
+		<property name="indexerUrls">
+			<map>
+				<entry key="frontendIndexerWorker" value="${frontend.solr.url}"/>
+				<entry key="semanticIndexerWorker" value="${semantic.solr.url:${frontend.solr.url}}"/>
+				<entry key="semanticDbIndexerWorker" value="${indexing.embeddings.solr-url:${frontend.solr.url}}"/>
+			</map>
+		</property>
 	</bean>
 	
 	
@@ -131,6 +137,7 @@
 		<property name="embeddingsDirectory" value="${indexing.embeddings.directory:embeddings}"/>
 		<property name="sqliteFilename" value="${indexing.embeddings.filename:}"/>
 		<property name="vectorFieldName" value="${indexing.embeddings.solr-field:semantic_vector}"/>
+		<property name="vectorFieldClass" value="${indexing.embeddings.solr-field-class:solr.DenseVectorField}"/>
 		<property name="solrUrl" value="${indexing.embeddings.solr-url:${frontend.solr.url}}"/>
 	</bean>
 

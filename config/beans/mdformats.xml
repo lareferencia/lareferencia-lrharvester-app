@@ -99,6 +99,12 @@
                 </bean>
                 <bean class="org.lareferencia.core.metadata.XsltMDFormatTransformer">
                     <constructor-arg type="String" value="xoai"/>
+                    <constructor-arg type="String" value="vufind5lr"/>
+                    <constructor-arg type="String"
+                        value="${config.dir.path}/mdfcrosswalks/xoai2vufind5lr.xsl"/>
+                </bean>
+                <bean class="org.lareferencia.core.metadata.XsltMDFormatTransformer">
+                    <constructor-arg type="String" value="xoai"/>
                     <constructor-arg type="String" value="vufind5_ibict"/>
                     <constructor-arg type="String"
                         value="${config.dir.path}/mdfcrosswalks/xoai2vufind5_ibict.xsl"/>

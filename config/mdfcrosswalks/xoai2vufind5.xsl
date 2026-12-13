@@ -70,21 +70,27 @@
         <xsl:sequence select="substring(normalize-space(string($value)), 1, $maxStringLength)"/>
     </xsl:function>
 
+    <!-- Importing profiles can reserve qualifiers and supply their own Solr fields. -->
+    <xsl:variable name="enrichments" as="element()*" select="()"/>
+    <xsl:template name="emit-enrichments"/>
+
     <xsl:template match="/">
         <xsl:variable name="dc" select="doc:metadata/doc:element[@name='dc']"/>
 
+        <xsl:variable name="enrichmentValues" select="$enrichments//doc:field[@name='value']"/>
+
         <xsl:variable name="titles" as="xs:string*" select="
             distinct-values(
-                for $value in $dc/doc:element[@name='title']//doc:field[@name='value']
+                for $value in $dc/doc:element[@name='title']//doc:field[@name='value'] except $enrichmentValues
                 return lrf:clean($value)
             )[. != '']"/>
 
         <xsl:variable name="authors" as="xs:string*" select="
             distinct-values((
-                for $value in $dc/doc:element[@name='creator']//doc:field[@name='value']
+                for $value in $dc/doc:element[@name='creator']//doc:field[@name='value'] except $enrichmentValues
                 return lrf:clean($value),
                 for $value in $dc/doc:element[@name='contributor']
-                    //doc:element[@name='author']//doc:field[@name='value']
+                    //doc:element[@name='author']//doc:field[@name='value'] except $enrichmentValues
                 return lrf:clean($value)
             ))[. != '']"/>
 
@@ -93,91 +99,92 @@
                 for $value in $dc/doc:element[@name='contributor']
                     //doc:element[@name=('advisor1', 'advisor2', 'advisor-co1', 'advisor-co2',
                                         'referee1', 'referee2', 'referee3', 'referee4', 'referee5')]
-                    //doc:field[@name='value']
+                    //doc:field[@name='value'] except $enrichmentValues
                 return lrf:clean($value)
             )[. != '']"/>
 
         <xsl:variable name="subjects" as="xs:string*" select="
             distinct-values(
-                for $value in $dc/doc:element[@name='subject']//doc:field[@name='value']
+                for $value in $dc/doc:element[@name='subject']//doc:field[@name='value'] except $enrichmentValues
                 return lrf:clean($value)
             )[. != '']"/>
 
+        <!-- Preserve the discovery order in allfields. Sort only the display text. -->
         <xsl:variable name="descriptions" as="xs:string*" select="
             distinct-values(
-                for $value in $dc/doc:element[@name='description']
-                    //doc:element[not(@name='provenance')]//doc:field[@name='value']
+                for $value in $dc/doc:element[@name='description']//doc:field[@name='value']
+                    [not(ancestor::doc:element[@name='provenance'])] except $enrichmentValues
                 return lrf:clean($value)
-            )[. != '']"/>
+            )[. != ''][not(matches(., '^(Submitted by|Made available in DSpace|Approved for|Tribunal\s*:|No[.] of bitstreams)', 'i'))]"/>
 
         <xsl:variable name="dateValues" as="xs:string*" select="
             distinct-values(
-                for $value in $dc/doc:element[@name='date']//doc:field[@name='value']
+                for $value in $dc/doc:element[@name='date']//doc:field[@name='value'] except $enrichmentValues
                 return lrf:clean($value)
             )[matches(., '^\d{4}(-\d{2}(-\d{2}(T\d{2}:\d{2}:\d{2}([+-]\d{2}:\d{2}|Z)?)?)?)?$')]"/>
 
         <xsl:variable name="typeValues" as="xs:string*" select="
             distinct-values(
-                for $value in $dc/doc:element[@name='type']//doc:field[@name='value']
+                for $value in $dc/doc:element[@name='type']//doc:field[@name='value'] except $enrichmentValues
                 return lrf:clean($value)
             )[. != '']"/>
 
         <xsl:variable name="identifierValues" as="xs:string*" select="
             distinct-values(
                 for $value in $dc/doc:element[@name='identifier']
-                    //doc:field[@name='value']
+                    //doc:field[@name='value'] except $enrichmentValues
                 return lrf:clean($value)
             )[. != '']"/>
 
         <xsl:variable name="darkIdentifiers" as="xs:string*" select="
             distinct-values(
                 for $value in $dc/doc:element[@name='identifier']
-                    /doc:element[@name='dark']//doc:field[@name='value']
+                    /doc:element[@name='dark']//doc:field[@name='value'] except $enrichmentValues
                 return lrf:clean($value)
             )[. != '']"/>
 
         <xsl:variable name="doiIdentifiers" as="xs:string*" select="
             distinct-values(
                 for $value in $dc/doc:element[@name='identifier']
-                    /doc:element[@name='doi']//doc:field[@name='value']
+                    /doc:element[@name='doi']//doc:field[@name='value'] except $enrichmentValues
                 return lrf:clean($value)
             )[. != '']"/>
 
         <xsl:variable name="unqualifiedIdentifiers" as="xs:string*" select="
             distinct-values(
                 for $value in $dc/doc:element[@name='identifier']
-                    /doc:element[@name='none']//doc:field[@name='value']
+                    /doc:element[@name='none']//doc:field[@name='value'] except $enrichmentValues
                 return lrf:clean($value)
             )[. != '']"/>
 
         <xsl:variable name="languageValues" as="xs:string*" select="
             distinct-values(
-                for $value in $dc/doc:element[@name='language']//doc:field[@name='value']
+                for $value in $dc/doc:element[@name='language']//doc:field[@name='value'] except $enrichmentValues
                 return lower-case(lrf:clean($value))
             )[. != '']"/>
 
         <xsl:variable name="rightsValues" as="xs:string*" select="
             distinct-values(
-                for $value in $dc/doc:element[@name='rights']//doc:field[@name='value']
+                for $value in $dc/doc:element[@name='rights']//doc:field[@name='value'] except $enrichmentValues
                 return lrf:clean($value)
             )[. != '']"/>
 
         <xsl:variable name="publisherValues" as="xs:string*" select="
             distinct-values(
-                for $value in $dc/doc:element[@name='publisher']//doc:field[@name='value']
+                for $value in $dc/doc:element[@name='publisher']//doc:field[@name='value'] except $enrichmentValues
                 return lrf:clean($value)
             )[. != '']"/>
 
         <xsl:variable name="sourceValues" as="xs:string*" select="
             distinct-values(
-                for $value in $dc/doc:element[@name='source']//doc:field[@name='value']
+                for $value in $dc/doc:element[@name='source']//doc:field[@name='value'] except $enrichmentValues
                 return lrf:clean($value)
             )[. != '']"/>
 
         <xsl:variable name="sourceReferenceValues" as="xs:string*" select="
             distinct-values(
                 for $value in $dc/doc:element[@name='source']
-                    /doc:element[@name='none']//doc:field[@name='value']
+                    /doc:element[@name='none']//doc:field[@name='value'] except $enrichmentValues
                 return lrf:clean($value)
             )[. != '']"/>
 
@@ -200,6 +207,8 @@
             <xsl:if test="normalize-space($attr_repository_id) != ''">
                 <field name="repository_id_str"><xsl:value-of select="lrf:clean($attr_repository_id)"/></field>
             </xsl:if>
+
+            <xsl:call-template name="emit-enrichments"/>
 
             <!-- Selected discovery text only; avoids copying the complete XOAI tree. -->
             <xsl:variable name="searchValues" as="xs:string*" select="
@@ -246,7 +255,12 @@
             </xsl:for-each>
 
             <xsl:if test="exists($descriptions)">
-                <field name="description"><xsl:value-of select="$descriptions[1]"/></field>
+                <xsl:variable name="orderedDescriptions" as="xs:string*">
+                    <xsl:perform-sort select="$descriptions">
+                        <xsl:sort select="string-length(.)" data-type="number" order="descending" stable="yes"/>
+                    </xsl:perform-sort>
+                </xsl:variable>
+                <field name="description"><xsl:value-of select="string-join($orderedDescriptions, '&#10;&#10;')"/></field>
             </xsl:if>
 
             <xsl:for-each select="$dateValues">

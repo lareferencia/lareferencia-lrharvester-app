@@ -21,17 +21,18 @@ import java.util.UUID;
 
 import javax.xml.parsers.DocumentBuilderFactory;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
-
 import org.apache.solr.client.solrj.SolrQuery;
 import org.apache.solr.client.solrj.impl.HttpSolrClient;
 import org.apache.solr.client.solrj.request.schema.FieldTypeDefinition;
 import org.apache.solr.client.solrj.request.schema.SchemaRequest;
+import org.apache.solr.common.SolrInputDocument;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.lareferencia.backend.app.MainApp;
 import org.lareferencia.core.domain.Network;
 import org.lareferencia.core.domain.NetworkSnapshot;
+import org.lareferencia.core.domain.SnapshotIndexStatus;
 import org.lareferencia.core.domain.SnapshotStatus;
 import org.lareferencia.core.embedding.IEmbeddingService;
 import org.lareferencia.core.metadata.IMDFormatTransformer;
@@ -43,15 +44,24 @@ import org.lareferencia.core.repository.jpa.NetworkSnapshotRepository;
 import org.lareferencia.core.repository.validation.RecordValidationRepository;
 import org.lareferencia.core.repository.validation.ValidationDatabaseManager;
 import org.lareferencia.core.repository.validation.ValidationRecord;
+import org.lareferencia.core.service.management.SnapshotIndexingService;
+import org.lareferencia.core.service.validation.ValidationManifestStore;
+import org.lareferencia.core.service.validation.ValidatorFingerprint;
 import org.lareferencia.core.task.ApplicationActionCatalogService;
 import org.lareferencia.core.task.NetworkActionkManager;
+import org.lareferencia.core.worker.NetworkRunningContext;
+import org.lareferencia.core.worker.indexing.FullUnindexerWorker;
+import org.lareferencia.core.worker.indexing.IndexerWorker;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.xml.sax.InputSource;
+
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
 @SpringBootTest(classes = { MainApp.class,
         SemanticIndexerPipelineIntegrationTest.TestConfig.class }, properties = {
@@ -88,6 +98,10 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
 
     @Autowired
     private ApplicationActionCatalogService actionCatalog;
+
+    @Autowired private ApplicationContext context;
+    @Autowired private SnapshotIndexingService indexing;
+    @Autowired private ValidationManifestStore manifests;
 
     private NetworkSnapshot snapshot;
 
@@ -134,6 +148,11 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
                 true, false, hash, Collections.emptyMap());
         validationRepository.insertBatch(snapshot.getId(), List.of(record));
 
+        setupMocks();
+    }
+
+    @BeforeAll
+    static void configureSolr() throws Exception {
         // Declare the fields needed by this integration against Solr's default
         // configset. Production schema and external embedding APIs are independent.
         try (HttpSolrClient client = solrClient()) {
@@ -143,11 +162,11 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
             new SchemaRequest.AddFieldType(vectorType).process(client);
             new SchemaRequest.AddField(Map.of("name", "test_vector", "type", "test_vector_type",
                     "stored", true, "indexed", true)).process(client);
-            new SchemaRequest.AddField(Map.of("name", "network_acronym_str", "type", "string",
-                    "stored", true, "indexed", true)).process(client);
+            for (String field : List.of("network_acronym_str", "item.collections")) {
+                new SchemaRequest.AddField(Map.of("name", field, "type", "string",
+                        "stored", true, "indexed", true)).process(client);
+            }
         }
-
-        setupMocks();
     }
 
     private void setupMocks() throws Exception {
@@ -162,9 +181,97 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
         when(metadataTransformerService.getMDTransformer(any(), any())).thenReturn(mockTrf);
     }
 
-    private HttpSolrClient solrClient() {
+    private static HttpSolrClient solrClient() {
         return new HttpSolrClient.Builder("http://" + solr.getHost() + ":"
                 + solr.getMappedPort(8983) + "/solr/biblio").build();
+    }
+
+    @Test
+    void xoaiDeleteOnlyWorkerCommitsAndPreservesOtherNetworks() throws Exception {
+        Network network = snapshot.getNetwork();
+        String id = network.getAcronym() + "_xoai";
+        var transformer = metadataTransformerService.getMDTransformer(network.getMetadataStoreSchema(), "provider");
+        when(transformer.transformToString(any())).thenReturn("<doc><field name='id'>" + id
+                + "</field><field name='item.collections'>" + network.getAcronym() + "</field></doc>");
+
+        // Both workers use the disposable Solr collection, never a deployment URL.
+        try (HttpSolrClient client = solrClient()) {
+            var other = new SolrInputDocument();
+            other.addField("id", id + "_other");
+            other.addField("item.collections", network.getAcronym() + "OTHER");
+            client.add(other);
+            var publish = context.getBean("xoaiIndexerWorker", IndexerWorker.class);
+            publish.setSolrUrl(client.getBaseURL());
+            publish.setRunningContext(new NetworkRunningContext(network, "XOAI_INDEXING_ACTION", null));
+            publish.run();
+            var query = new SolrQuery("id:" + id);
+            assertEquals(1L, client.query(query).getResults().getNumFound());
+            assertEquals(SnapshotIndexStatus.INDEXED, indexing.workerStatus(snapshot.getId(), "xoaiIndexerWorker"));
+
+            var delete = context.getBean("xoaiDeleteWorker", IndexerWorker.class);
+            delete.setSolrUrl(client.getBaseURL());
+            delete.setRunningContext(new NetworkRunningContext(network, "XOAI_DELETE_ACTION", null));
+            delete.run();
+            assertEquals(0L, client.query(query).getResults().getNumFound());
+            assertEquals(1L, client.query(new SolrQuery("id:" + id + "_other")).getResults().getNumFound());
+            assertEquals(SnapshotIndexStatus.UNKNOWN, indexing.workerStatus(snapshot.getId(), "xoaiIndexerWorker"));
+
+            var retry = context.getBean("xoaiIndexerWorker", IndexerWorker.class);
+            retry.setSolrUrl(client.getBaseURL());
+            retry.setRunningContext(new NetworkRunningContext(network, "XOAI_INDEXING_ACTION", null));
+            retry.setIncremental(true);
+            retry.run();
+            assertEquals(1L, client.query(query).getResults().getNumFound());
+            assertEquals(SnapshotIndexStatus.INDEXED, indexing.workerStatus(snapshot.getId(), "xoaiIndexerWorker"));
+        }
+    }
+
+    @Test
+    void deletingTheSharedCoreForcesAnEmptyFrontendDeltaToRestoreTheInheritedRecord() throws Exception {
+        Network network = snapshot.getNetwork();
+        String id = network.getAcronym() + "_inherited";
+        var transformer = metadataTransformerService.getMDTransformer(network.getMetadataStoreSchema(), "vufind5");
+        when(transformer.transformToString(any())).thenReturn("<doc><field name='id'>" + id
+                + "</field><field name='network_acronym_str'>" + network.getAcronym() + "</field></doc>");
+        try (HttpSolrClient client = solrClient()) {
+            var query = new SolrQuery("id:" + id);
+            runFrontend(network, false);
+            assertEquals(1L, client.query(query).getResults().getNumFound());
+            assertEquals(SnapshotIndexStatus.INDEXED, indexing.workerStatus(snapshot.getId(), "frontendIndexerWorker"));
+
+            // Validation advanced, but the latest snapshot has never been published.
+            var child = new NetworkSnapshot();
+            child.setNetwork(network);
+            child.setPreviousSnapshotId(snapshot.getId());
+            child.setStatus(SnapshotStatus.VALID);
+            child.setEndTime(snapshot.getEndTime().plusSeconds(1));
+            child.setSize(1);
+            child.setValidSize(1);
+            child = snapshotRepository.saveAndFlush(child);
+            var metadata = new SnapshotMetadata(child);
+            validationDatabaseManager.copySnapshotDatabase(new SnapshotMetadata(snapshot), metadata);
+            var manifest = new ValidatorFingerprint(2, "SHA-256", "validation-pipeline-v2", "test");
+            manifest.setScope("INCREMENTAL");
+            manifests.write(metadata, manifest);
+
+            var delete = context.getBean("semanticDeleteWorker", FullUnindexerWorker.class);
+            delete.setRunningContext(new NetworkRunningContext(network));
+            delete.run();
+            assertEquals("Completed", delete.getStatus());
+            assertEquals(0L, client.query(query).getResults().getNumFound());
+            assertEquals(SnapshotIndexStatus.UNKNOWN, indexing.workerStatus(snapshot.getId(), "frontendIndexerWorker"));
+
+            runFrontend(network, true);
+            assertEquals(1L, client.query(query).getResults().getNumFound());
+            assertEquals(SnapshotIndexStatus.INDEXED, indexing.workerStatus(child.getId(), "frontendIndexerWorker"));
+        }
+    }
+
+    private void runFrontend(Network network, boolean incremental) {
+        var worker = context.getBean("frontendIndexerWorker", IndexerWorker.class);
+        worker.setRunningContext(new NetworkRunningContext(network, "FRONTEND_INDEXING_ACTION", null));
+        worker.setIncremental(incremental);
+        worker.run();
     }
 
     @Test

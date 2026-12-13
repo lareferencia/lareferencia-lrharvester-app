@@ -3,6 +3,8 @@ package org.lareferencia.backend.api.v5;
 import static org.lareferencia.backend.api.v5.ApiV5Dtos.NetworkRequest;
 import static org.lareferencia.backend.api.v5.ApiV5NetworkTransferDtos.*;
 
+import org.lareferencia.core.metadata.ResourceLinkSelectors;
+
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -60,7 +62,7 @@ public class ApiV5NetworkTransferService {
     static final List<String> COLUMNS = List.of("sourceId", "acronym", "name", "institutionName",
             "institutionAcronym", "published", "originUrl", "metadataPrefix", "metadataStoreSchema",
             "scheduleCronExpression", "attributeProfile", "attributesJson", "setsJson", "propertiesJson",
-            "prevalidatorRef", "validatorRef", "transformerRef", "secondaryTransformerRef", "actionsJson", "tagsJson");
+            "prevalidatorRef", "validatorRef", "transformerRef", "secondaryTransformerRef", "actionsJson", "tagsJson", "resourceLinkXpathsJson");
     private static final int MAX_ROWS = 10_000;
     private static final int MAX_FILE_BYTES = 10 * 1024 * 1024;
 
@@ -97,6 +99,7 @@ public class ApiV5NetworkTransferService {
                 values.put("institutionAcronym", network.getInstitutionAcronym()); values.put("published", value(network.getPublished()));
                 values.put("originUrl", network.getOriginURL()); values.put("metadataPrefix", network.getMetadataPrefix());
                 values.put("metadataStoreSchema", network.getMetadataStoreSchema()); values.put("scheduleCronExpression", network.getScheduleCronExpression());
+                values.put("resourceLinkXpathsJson", json.writeValueAsString(network.getResourceLinkXpaths()));
                 values.put("attributeProfile", profileType(network));
                 values.put("attributesJson", json.writeValueAsString(defaultMap(network.getAttributes())));
                 values.put("tagsJson", json.writeValueAsString(network.getTags().stream().sorted().toList()));
@@ -153,6 +156,8 @@ public class ApiV5NetworkTransferService {
             if (mode == ImportMode.UPDATE_ONLY && existing == null) errors.add("source does not exist");
             if (blank(row.name())) errors.add("name is required"); if (blank(row.institutionName())) errors.add("institutionName is required");
             validateUrl(row.originUrl(), errors); validateCron(row.scheduleCronExpression(), errors);
+            try { ResourceLinkSelectors.forUpdate(null, row.resourceLinkXpaths(), row.attributes()); }
+            catch (IllegalArgumentException exception) { errors.add(exception.getMessage()); }
             validateProfile(row, errors); resolveValidator(row.prevalidatorRef(), "prevalidatorRef", errors); resolveValidator(row.validatorRef(), "validatorRef", errors);
             resolveTransformer(row.transformerRef(), "transformerRef", errors); resolveTransformer(row.secondaryTransformerRef(), "secondaryTransformerRef", errors);
             for (ActionRow action : row.actions()) validateAction(action, errors);
@@ -183,7 +188,7 @@ public class ApiV5NetworkTransferService {
         return new NetworkRequest(row.acronym(), row.name(), row.institutionName(), blankToNull(row.institutionAcronym()), row.published(), row.originUrl(),
                 blankToNull(row.metadataPrefix()), blankToNull(row.metadataStoreSchema()), row.sets(), attributes, row.properties(),
                 blankToNull(row.scheduleCronExpression()), validatorId(row.prevalidatorRef()), validatorId(row.validatorRef()),
-                transformerId(row.transformerRef()), transformerId(row.secondaryTransformerRef()), row.tags());
+                transformerId(row.transformerRef()), transformerId(row.secondaryTransformerRef()), row.tags(), row.resourceLinkXpaths());
     }
 
     private List<SourceRow> read(MultipartFile file) {
@@ -228,9 +233,10 @@ public class ApiV5NetworkTransferService {
                     cell(row, columns, "metadataPrefix", formatter), cell(row, columns, "metadataStoreSchema", formatter),
                     cell(row, columns, "scheduleCronExpression", formatter), profile, attributes, sets, properties,
                     cell(row, columns, "prevalidatorRef", formatter), cell(row, columns, "validatorRef", formatter),
-                    cell(row, columns, "transformerRef", formatter), cell(row, columns, "secondaryTransformerRef", formatter), actions, null, columns.containsKey("tagsJson") ? readTags(cell(row, columns, "tagsJson", formatter)) : null);
+                    cell(row, columns, "transformerRef", formatter), cell(row, columns, "secondaryTransformerRef", formatter), actions, null, columns.containsKey("tagsJson") ? readTags(cell(row, columns, "tagsJson", formatter)) : null,
+                    columns.containsKey("resourceLinkXpathsJson") ? ResourceLinkSelectors.forUpdate(null, object(cell(row, columns, "resourceLinkXpathsJson", formatter)), null) : null);
         } catch (Exception error) {
-            return new SourceRow(rowNumber, cell(row, columns, "acronym", formatter), "", "", "", false, "", "", "", "", "", Map.of(), List.of(), Map.of(), "", "", "", "", List.of(), "Invalid row: " + error.getMessage(), null);
+            return new SourceRow(rowNumber, cell(row, columns, "acronym", formatter), "", "", "", false, "", "", "", "", "", Map.of(), List.of(), Map.of(), "", "", "", "", List.of(), "Invalid row: " + error.getMessage(), null, null);
         }
     }
 
@@ -282,5 +288,5 @@ public class ApiV5NetworkTransferService {
     record SourceRow(int row, String acronym, String name, String institutionName, String institutionAcronym, boolean published,
             String originUrl, String metadataPrefix, String metadataStoreSchema, String scheduleCronExpression, String profileType,
             Map<String, Object> attributes, List<String> sets, Map<String, Boolean> properties, String prevalidatorRef,
-            String validatorRef, String transformerRef, String secondaryTransformerRef, List<ActionRow> actions, String parseError, List<String> tags) { }
+            String validatorRef, String transformerRef, String secondaryTransformerRef, List<ActionRow> actions, String parseError, List<String> tags, Map<String, String> resourceLinkXpaths) { }
 }

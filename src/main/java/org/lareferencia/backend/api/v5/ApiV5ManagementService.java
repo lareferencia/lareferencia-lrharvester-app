@@ -2,6 +2,8 @@ package org.lareferencia.backend.api.v5;
 
 import static org.lareferencia.backend.api.v5.ApiV5Dtos.*;
 
+import org.lareferencia.core.metadata.ResourceLinkSelectors;
+
 import java.net.URI;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -14,6 +16,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.HashSet;
 import java.util.UUID;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+import jakarta.persistence.PersistenceContext;
 
 import org.lareferencia.core.domain.Network;
 import org.lareferencia.core.domain.NetworkSnapshot;
@@ -35,6 +40,7 @@ import org.lareferencia.core.task.TaskManager;
 import org.lareferencia.core.task.LegacyNetworkActionExecutor;
 import org.lareferencia.core.task.ApplicationActionCatalogService;
 import org.lareferencia.core.task.NetworkActionkManager;
+import org.lareferencia.contrib.dark.services.DarkRuntimeConfigurationService;
 import org.lareferencia.core.task.NetworkProperty;
 import org.lareferencia.core.task.RunningProcessInfo;
 import org.lareferencia.core.worker.NetworkRunningContext;
@@ -44,13 +50,16 @@ import org.lareferencia.core.worker.validation.RuleSchemaDefinition;
 import org.lareferencia.core.worker.validation.RuleSerializer;
 import org.lareferencia.core.worker.validation.RuleTypeAliases;
 import org.lareferencia.core.worker.validation.ValidatorRuleSchemaService;
+import org.lareferencia.core.worker.validation.RuleConfigurationException;
+import org.lareferencia.core.worker.validation.transformer.ImportEnrichments;
 import org.lareferencia.core.worker.validation.QuantifierValues;
 import org.lareferencia.core.metadata.MDFormatTransformerService;
 import org.lareferencia.core.metadata.ISnapshotStore;
 import org.lareferencia.core.metadata.MetadataOrphanAnalysisService;
-import org.lareferencia.core.metadata.SnapshotMetadata;
+import org.lareferencia.core.metadata.SnapshotRetention;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.support.CronExpression;
 import org.springframework.stereotype.Service;
@@ -81,6 +90,10 @@ public class ApiV5ManagementService {
     private final ApiV5AttributeProfileService attributeProfiles;
     private final ISnapshotStore snapshotStore;
     private final MetadataOrphanAnalysisService metadataOrphans;
+    @Autowired
+    private DarkRuntimeConfigurationService darkConfiguration;
+    @PersistenceContext
+    private EntityManager entityManager;
 
     @Autowired
     public ApiV5ManagementService(NetworkRepository networks, NetworkSnapshotRepository snapshots,
@@ -141,16 +154,12 @@ public class ApiV5ManagementService {
      * operator can inspect cleanup impact without endangering a recent attempt.
      */
     public MetadataCleanupPreviewResponse previewMetadataCleanup(Long networkId) {
-        Network network = requireNetwork(networkId);
-        Long lgk = snapshotStore.findLastGoodKnownSnapshot(network);
-        Long lastHarvested = snapshotStore.findLastHarvestingSnapshot(network);
-        if (lgk == null) throw new ApiV5Exception(HttpStatus.CONFLICT, "METADATA_CLEANUP_NO_LGK",
+        requireNetwork(networkId);
+        var retention = SnapshotRetention.select(snapshotStore, networkId);
+        if (retention.protectedIds().isEmpty()) throw new ApiV5Exception(HttpStatus.CONFLICT, "METADATA_CLEANUP_NO_LGK",
                 "The source has no last good known snapshot");
-        List<Long> ids = new ArrayList<>(); ids.add(lgk);
-        if (lastHarvested != null && !lastHarvested.equals(lgk)) ids.add(lastHarvested);
         try {
-            List<SnapshotMetadata> protectedSnapshots = ids.stream().map(snapshotStore::getSnapshotMetadata).toList();
-            MetadataOrphanAnalysisService.MetadataOrphanAnalysis analysis = metadataOrphans.analyze(protectedSnapshots);
+            var analysis = metadataOrphans.analyze(retention.protectedSnapshots(snapshotStore));
             return new MetadataCleanupPreviewResponse(networkId, analysis.protectedSnapshotIds(),
                     analysis.oaiReferences(), analysis.validationReferences(), analysis.metadataEntriesScanned(),
                     analysis.orphanCandidates(), analysis.falsePositiveProbability());
@@ -215,7 +224,7 @@ public class ApiV5ManagementService {
     }
 
     public PageResponse<ValidatorResponse> listValidators(int page, int size) {
-        Page<Validator> result = validators.findAll(PageRequest.of(page, size));
+        Page<Validator> result = validators.findAll(PageRequest.of(page, size, Sort.by("id")));
         return new PageResponse<>(result.map(this::validatorResponse).toList(), result.getNumber(), result.getSize(),
                 result.getTotalElements(), result.getTotalPages());
     }
@@ -312,7 +321,7 @@ public class ApiV5ManagementService {
     }
 
     public PageResponse<TransformerResponse> listTransformers(int page, int size) {
-        Page<Transformer> result = transformers.findAll(PageRequest.of(page, size));
+        Page<Transformer> result = transformers.findAll(PageRequest.of(page, size, Sort.by("id")));
         return new PageResponse<>(result.map(this::transformerResponse).toList(), result.getNumber(), result.getSize(),
                 result.getTotalElements(), result.getTotalPages());
     }
@@ -373,6 +382,11 @@ public class ApiV5ManagementService {
         Transformer source = requireTransformer(id); Transformer copy = new Transformer();
         copy.setName(source.getName() + " - copy"); copy.setDescription(source.getDescription());
         for (TransformerRule rule : source.getRules()) {
+            var stored = transformerRuleResponse(rule);
+            if (ImportEnrichments.class.getName().equals(stored.className())) {
+                // A clone is a new profile and must satisfy the current enrichment format.
+                prepareRule(ruleType(stored.typeId(), Locale.ROOT), stored.configuration(), null, source.getName(), rule.getName());
+            }
             TransformerRule duplicate = new TransformerRule(); duplicate.setName(rule.getName()); duplicate.setDescription(rule.getDescription());
             duplicate.setRunorder(rule.getRunorder()); duplicate.setJsonserialization(rule.getJsonserialization()); copy.getRules().add(duplicate);
         }
@@ -381,8 +395,12 @@ public class ApiV5ManagementService {
 
     @Transactional
     public void deleteTransformer(Long id) {
-        Transformer transformer = requireTransformer(id);
-        if (transformerUsage(id).used()) {
+        Transformer transformer = lockTransformer(id);
+        UsageResponse usage = usageForTransformer(id);
+        if (usage.darkL1()) {
+            throw conflict("TRANSFORMER_IN_USE", "Transformer is selected for dARK L1 metadata");
+        }
+        if (usage.used()) {
             throw conflict("TRANSFORMER_IN_USE", "Transformer is associated with a network");
         }
         transformers.delete(transformer);
@@ -397,11 +415,15 @@ public class ApiV5ManagementService {
             if (network.getValidator() != null && id.equals(network.getValidator().getId())) relations.add("validator");
             if (!relations.isEmpty()) usage.add(new UsageNetworkResponse(network.getId(), network.getAcronym(), network.getName(), relations));
         }
-        return new UsageResponse(!usage.isEmpty(), usage);
+        return new UsageResponse(!usage.isEmpty(), usage, false);
     }
 
     public UsageResponse transformerUsage(Long id) {
         requireTransformer(id);
+        return usageForTransformer(id);
+    }
+
+    private UsageResponse usageForTransformer(Long id) {
         List<UsageNetworkResponse> usage = new ArrayList<>();
         for (Network network : networks.findAll()) {
             List<String> relations = new ArrayList<>();
@@ -409,7 +431,8 @@ public class ApiV5ManagementService {
             if (network.getSecondaryTransformer() != null && id.equals(network.getSecondaryTransformer().getId())) relations.add("secondaryTransformer");
             if (!relations.isEmpty()) usage.add(new UsageNetworkResponse(network.getId(), network.getAcronym(), network.getName(), relations));
         }
-        return new UsageResponse(!usage.isEmpty(), usage);
+        boolean darkL1 = darkConfiguration != null && darkConfiguration.isL1TransformerSelected(id);
+        return new UsageResponse(darkL1 || !usage.isEmpty(), usage, darkL1);
     }
 
     public List<RuleResponse> validatorRules(Long id) { return requireValidator(id).getRules().stream().map(this::validatorRuleResponse).toList(); }
@@ -420,15 +443,43 @@ public class ApiV5ManagementService {
     @Transactional
     public RuleResponse addValidatorRule(Long id, RuleRequest request) {
         requireNewRule(request);
-        Validator validator = requireValidator(id); ValidatorRule rule = validatorRule(request); validator.getRules().add(rule);
-        validators.save(validator); return validatorRuleResponse(rule);
+        Validator validator = lockValidator(id); ValidatorRule rule = validatorRule(request); validator.getRules().add(rule);
+        validators.flush(); return validatorRuleResponse(rule);
     }
 
     @Transactional
     public RuleResponse addTransformerRule(Long id, RuleRequest request) {
         requireNewRule(request);
-        Transformer transformer = requireTransformer(id); TransformerRule rule = transformerRule(request); transformer.getRules().add(rule);
-        transformers.save(transformer); return transformerRuleResponse(rule);
+        Transformer transformer = lockTransformer(id);
+        TransformerRule rule = transformerRule(transformer, request);
+        transformer.getRules().add(rule);
+        transformers.flush(); return transformerRuleResponse(rule);
+    }
+
+    @Transactional
+    public List<RuleResponse> copyValidatorRules(Long id, List<RuleRequest> drafts) {
+        Validator destination = lockValidator(id);
+        drafts.forEach(this::requireNewRule);
+        List<ValidatorRule> copies = drafts.stream().map(this::validatorRule).toList();
+        destination.getRules().addAll(copies);
+        validators.flush();
+        return copies.stream().map(this::validatorRuleResponse).toList();
+    }
+
+    @Transactional
+    public List<RuleResponse> copyTransformerRules(Long id, List<RuleRequest> drafts) {
+        // Read the tail under the profile lock so concurrent copies cannot interleave.
+        Transformer destination = lockTransformer(id);
+        drafts.forEach(this::requireNewRule);
+        List<TransformerRule> copies = drafts.stream().map(draft -> transformerRule(destination, draft)).toList();
+        int lastPosition = destination.getRules().stream().mapToInt(TransformerRule::getRunorder).max().orElse(-1);
+        for (TransformerRule copy : copies) {
+            lastPosition = Math.incrementExact(lastPosition);
+            copy.setRunorder(lastPosition);
+        }
+        destination.getRules().addAll(copies);
+        transformers.flush();
+        return copies.stream().map(this::transformerRuleResponse).toList();
     }
 
     @Transactional
@@ -449,32 +500,47 @@ public class ApiV5ManagementService {
         Transformer transformer = requireTransformer(transformerId);
         TransformerRule existing = transformer.getRules().stream().filter(rule -> ruleId.equals(rule.getId())).findFirst()
                 .orElseThrow(() -> notFound("RULE_NOT_FOUND", "Rule was not found"));
-        TransformerRule replacement = transformerRule(request);
+        TransformerRule replacement = transformerRule(transformer, request);
         existing.setName(replacement.getName()); existing.setDescription(replacement.getDescription()); existing.setRunorder(replacement.getRunorder()); existing.setJsonserialization(replacement.getJsonserialization());
         transformers.save(transformer); return transformerRuleResponse(existing);
     }
 
     @Transactional
-    public void deleteValidatorRule(Long validatorId, Long ruleId) {
-        Validator validator = requireValidator(validatorId);
-        ValidatorRule rule = validator.getRules().stream().filter(item -> ruleId.equals(item.getId())).findFirst()
-                .orElseThrow(() -> notFound("RULE_NOT_FOUND", "Rule was not found"));
-        validator.getRules().remove(rule);
-        // Validator.rules has no orphanRemoval in the legacy mapping. Flush the
-        // association update before deleting the detached rule row.
-        validators.saveAndFlush(validator);
-        validatorRules.delete(rule);
+    public void deleteValidatorRule(Long id, Long ruleId) {
+        deleteValidatorRules(id, List.of(ruleId));
     }
 
     @Transactional
-    public void deleteTransformerRule(Long transformerId, Long ruleId) {
-        Transformer transformer = requireTransformer(transformerId);
-        TransformerRule rule = transformer.getRules().stream().filter(item -> ruleId.equals(item.getId())).findFirst()
-                .orElseThrow(() -> notFound("RULE_NOT_FOUND", "Rule was not found"));
-        transformer.getRules().remove(rule);
-        // Transformer.rules has no orphanRemoval in the legacy mapping.
-        transformers.saveAndFlush(transformer);
-        transformerRules.delete(rule);
+    public void deleteValidatorRules(Long id, List<Long> ruleIds) {
+        Validator profile = lockValidator(id);
+        var selected = selectedRules(profile.getRules(), ValidatorRule::getId, ruleIds);
+        profile.getRules().removeAll(selected);
+        // The legacy association has no orphan removal. Detach first, then delete the rows.
+        validators.saveAndFlush(profile);
+        validatorRules.deleteAll(selected);
+    }
+
+    @Transactional
+    public void deleteTransformerRule(Long id, Long ruleId) {
+        deleteTransformerRules(id, List.of(ruleId));
+    }
+
+    @Transactional
+    public void deleteTransformerRules(Long id, List<Long> ruleIds) {
+        Transformer profile = lockTransformer(id);
+        var selected = selectedRules(profile.getRules(), TransformerRule::getId, ruleIds);
+        profile.getRules().removeAll(selected);
+        transformers.saveAndFlush(profile);
+        transformerRules.deleteAll(selected);
+    }
+
+    private <T> List<T> selectedRules(List<T> owned, java.util.function.Function<T, Long> idOf, List<Long> ruleIds) {
+        Set<Long> ids = new HashSet<>(ruleIds);
+        if (ids.size() != ruleIds.size()) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY,
+                "RULE_SELECTION_INVALID", "Each selected rule must appear once");
+        List<T> selected = owned.stream().filter(rule -> ids.contains(idOf.apply(rule))).toList();
+        if (selected.size() != ids.size()) throw notFound("RULE_NOT_FOUND", "Rule was not found");
+        return selected;
     }
 
     @Transactional
@@ -489,7 +555,7 @@ public class ApiV5ManagementService {
 
     @Transactional
     public List<RuleResponse> reorderTransformerRules(Long transformerId, RuleOrderRequest request) {
-        Transformer transformer = requireTransformer(transformerId);
+        Transformer transformer = lockTransformer(transformerId);
         if (transformer.getRules().size() != request.ruleIds().size()) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_ORDER_INVALID", "Every transformer rule must be included exactly once");
         Map<Long, TransformerRule> byId = transformer.getRules().stream().collect(java.util.stream.Collectors.toMap(TransformerRule::getId, rule -> rule));
         if (request.ruleIds().stream().distinct().count() != byId.size() || !byId.keySet().containsAll(request.ruleIds())) {
@@ -512,7 +578,8 @@ public class ApiV5ManagementService {
     }
 
     public RuleTypeResponse ruleType(String typeId, Locale locale) {
-        return ruleTypes(null, locale).stream().filter(type -> typeId.equals(type.typeId())).findFirst()
+        String canonicalId = RuleTypeAliases.canonicalTypeId(typeId);
+        return ruleTypes(null, locale).stream().filter(type -> type.typeId().equals(canonicalId)).findFirst()
                 .orElseThrow(() -> notFound("RULE_TYPE_NOT_FOUND", "Rule type was not found"));
     }
 
@@ -523,7 +590,7 @@ public class ApiV5ManagementService {
     public RuleConfigurationValidationResponse validateRuleConfiguration(String typeId,
             RuleConfigurationValidationRequest request) {
         RuleTypeResponse type = ruleType(typeId, Locale.ROOT);
-        serialize(type.kind(), type.className(), request.configuration());
+        prepareRule(type, request.configuration(), QuantifierValues.ONE_OR_MORE, request.profileName(), request.ruleName());
         return new RuleConfigurationValidationResponse(type.typeId(), type.className(), true);
     }
 
@@ -617,8 +684,14 @@ public class ApiV5ManagementService {
         network.setInstitutionAcronym(request.institutionAcronym()); network.setPublished(Boolean.TRUE.equals(request.published()));
         network.setOriginURL(request.originUrl()); network.setMetadataPrefix(defaultValue(request.metadataPrefix(), "oai_dc"));
         network.setMetadataStoreSchema(defaultValue(request.metadataStoreSchema(), "xoai")); network.setSets(request.sets() == null ? new ArrayList<>() : new ArrayList<>(request.sets()));
+        try {
+            network.setResourceLinkXpaths(ResourceLinkSelectors.forUpdate(network.getResourceLinkXpaths(),
+                    request.resourceLinkXpaths(), request.attributes()));
+        } catch (IllegalArgumentException error) {
+            throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RESOURCE_XPATH_INVALID", error.getMessage());
+        }
         attributeProfiles.validateReference(request.attributes());
-        network.setAttributes(request.attributes() == null ? new HashMap<>() : new HashMap<>(request.attributes()));
+        network.setAttributes(ResourceLinkSelectors.profileAttributes(request.attributes()));
         network.setProperties(request.properties() == null ? new HashMap<>() : new HashMap<>(request.properties()));
         network.setScheduleCronExpression(blankToNull(request.scheduleCronExpression())); network.setPrevalidator(optionalValidator(request.prevalidatorId()));
         network.setValidator(optionalValidator(request.validatorId())); network.setTransformer(optionalTransformer(request.transformerId())); network.setSecondaryTransformer(optionalTransformer(request.secondaryTransformerId()));
@@ -659,13 +732,13 @@ public class ApiV5ManagementService {
         Set<Long> retained = new HashSet<>(); List<TransformerRule> desired = new ArrayList<>();
         for (RuleRequest request : source) {
             TransformerRule target;
-            if (request.id() == null) target = transformerRule(request);
+            if (request.id() == null) target = transformerRule(transformer, request);
             else {
                 if (creating) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_ID_NOT_ALLOWED", "New transformers cannot contain rule ids");
                 target = existing.get(request.id());
                 if (target == null) rejectForeignTransformerRule(request.id());
                 if (!retained.add(request.id())) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_ID_DUPLICATED", "A rule id appears more than once");
-                copyTransformerRule(target, transformerRule(request));
+                copyTransformerRule(target, transformerRule(transformer, request));
             }
             desired.add(target);
         }
@@ -707,45 +780,86 @@ public class ApiV5ManagementService {
     }
 
     private ValidatorRule validatorRule(RuleRequest request) {
-        String className = resolveClassName("validator", request); String serialized = serialize("validator", className, request.configuration());
+        RuleTypeResponse type = resolveRuleType("validator", request);
+        QuantifierValues quantifier = quantifier(request.quantifier());
+        String serialized = prepareRule(type, request.configuration(), quantifier, null, request.name()).json();
         ValidatorRule rule = new ValidatorRule(); rule.setName(request.name()); rule.setDescription(request.description()); rule.setMandatory(Boolean.TRUE.equals(request.mandatory()));
-        try { rule.setQuantifier(request.quantifier() == null ? QuantifierValues.ONE_OR_MORE : QuantifierValues.valueOf(request.quantifier())); }
-        catch (IllegalArgumentException exception) { throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "QUANTIFIER_INVALID", "Unknown validator quantifier"); }
+        rule.setQuantifier(quantifier);
         rule.setJsonserialization(serialized); return rule;
     }
 
-    private TransformerRule transformerRule(RuleRequest request) {
-        String className = resolveClassName("transformer", request); TransformerRule rule = new TransformerRule();
+    private TransformerRule transformerRule(Transformer transformer, RuleRequest request) {
+        RuleTypeResponse type = resolveRuleType("transformer", request);
+        TransformerRule rule = new TransformerRule();
         rule.setName(request.name()); rule.setDescription(request.description()); rule.setRunorder(request.runOrder() == null ? 0 : request.runOrder());
-        rule.setJsonserialization(serialize("transformer", className, request.configuration())); return rule;
+        rule.setJsonserialization(prepareRule(type, request.configuration(), null, transformer.getName(), request.name()).json()); return rule;
     }
 
-    private String serialize(String kind, String className, JsonNode configuration) {
+    private static QuantifierValues quantifier(String value) {
+        try {
+            return value == null ? QuantifierValues.ONE_OR_MORE : QuantifierValues.valueOf(value);
+        } catch (IllegalArgumentException e) {
+            throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "QUANTIFIER_INVALID", "Unknown validator quantifier");
+        }
+    }
+
+    Object instantiateDraft(String typeId, JsonNode configuration, Boolean mandatory, String quantifier,
+            String profileName, String ruleName) {
+        var type = ruleType(typeId, Locale.ROOT);
+        QuantifierValues draftQuantifier = "validator".equals(type.kind()) ? quantifier(quantifier) : null;
+        Object rule = prepareRule(type, configuration, draftQuantifier, profileName, ruleName).instance();
+        if (rule instanceof IValidatorRule validator) {
+            validator.setMandatory(Boolean.TRUE.equals(mandatory));
+            validator.setStoreOccurrences(true);
+        }
+        return rule;
+    }
+
+    private record PreparedRule(String json, Object instance) {}
+
+    private PreparedRule prepareRule(RuleTypeResponse type, JsonNode configuration, QuantifierValues quantifier,
+            String profileName, String ruleName) {
         if (configuration == null || !configuration.isObject()) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_CONFIGURATION_INVALID", "configuration must be an object");
         ObjectNode node = ((ObjectNode) configuration).deepCopy();
-        node.put("@class", className);
-        // Omit the new default so an edited legacy profile still opens in the previous engine.
-        if (node.path("processAllOccurrences").isBoolean() && !node.get("processAllOccurrences").booleanValue()
-                && (org.lareferencia.core.worker.validation.transformer.FieldNameTranslateRule.class.getName().equals(className)
-                || org.lareferencia.core.worker.validation.transformer.FieldNameConditionalTranslateRule.class.getName().equals(className))) {
-            node.remove("processAllOccurrences");
-        }
+        node.put("@class", type.className());
+        // Keep the submitted shape, including legacy names and absent properties.
+        type.schema().path("properties").fields().forEachRemaining(field -> {
+            JsonNode property = field.getValue();
+            if (property.path("x-omit-default-on-write").asBoolean() && property.path("default").equals(node.get(field.getKey()))) {
+                node.remove(field.getKey());
+            }
+        });
         try {
             String json = objectMapper.writeValueAsString(node);
-            Object rule = "validator".equals(kind) ? ruleSerializer.deserializeValidatorFromJsonString(json) : ruleSerializer.deserializeTransformerFromJsonString(json);
+            if ("validator".equals(type.kind())) {
+                IValidatorRule rule = ruleSerializer.deserializeValidatorFromJsonString(json);
+                if (rule == null) throw new IllegalArgumentException("Rule serializer rejected configuration");
+                rule.setQuantifier(quantifier);
+                rule.validateConfiguration();
+                return new PreparedRule(json, rule);
+            }
+            var rule = ruleSerializer.deserializeTransformerFromJsonString(json, profileName, ruleName);
             if (rule == null) throw new IllegalArgumentException("Rule serializer rejected configuration");
-            return json;
-        } catch (Exception exception) { throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_CONFIGURATION_INVALID", exception.getMessage()); }
+            rule.validateDraft();
+            return new PreparedRule(json, rule);
+        } catch (RuleConfigurationException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_CONFIGURATION_INVALID", e.getMessage());
+        }
     }
 
-    private String resolveClassName(String kind, RuleRequest request) {
-        String fromType = request.typeId() == null ? null : ruleTypes(kind, schemas(kind)).stream().filter(t -> request.typeId().equals(t.typeId())).map(RuleTypeResponse::className).findFirst().orElse(null);
-        if (request.typeId() != null && fromType == null) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_TYPE_UNKNOWN", "Unknown typeId");
+    private RuleTypeResponse resolveRuleType(String kind, RuleRequest request) {
+        String typeId = RuleTypeAliases.canonicalTypeId(request.typeId());
         String className = RuleTypeAliases.canonicalName(request.className());
-        if (className != null && ruleTypes(kind, schemas(kind)).stream().noneMatch(t -> className.equals(t.className()))) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_CLASS_UNKNOWN", "Unknown className");
-        if (fromType != null && className != null && !fromType.equals(className)) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_TYPE_MISMATCH", "typeId and className do not match");
-        if (fromType == null && request.className() == null) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_TYPE_REQUIRED", "typeId or className is required");
-        return fromType == null ? className : fromType;
+        var catalog = ruleTypes(kind, schemas(kind));
+        var fromId = catalog.stream().filter(type -> type.typeId().equals(typeId)).findFirst();
+        var fromClass = catalog.stream().filter(type -> type.className().equals(className)).findFirst();
+        if (typeId != null && fromId.isEmpty()) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_TYPE_UNKNOWN", "Unknown typeId");
+        if (className != null && fromClass.isEmpty()) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_CLASS_UNKNOWN", "Unknown className");
+        if (fromId.isPresent() && fromClass.isPresent() && !fromId.equals(fromClass)) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY, "RULE_TYPE_MISMATCH", "typeId and className do not match");
+        return fromId.or(() -> fromClass).orElseThrow(() -> new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY,
+                "RULE_TYPE_REQUIRED", "typeId or className is required"));
     }
 
     private List<RuleSchemaDefinition> schemas(String kind) { return "validator".equals(kind) ? ruleSchemas.getAllValidatorSchemas(Locale.ROOT) : ruleSchemas.getAllTransformerSchemas(Locale.ROOT); }
@@ -787,8 +901,9 @@ public class ApiV5ManagementService {
             ArrayNode uiOrder = uiSchema.putArray("ui:order");
             order.forEach(uiOrder::add);
         }
-        return new RuleTypeResponse(typeId(kind, definition.getClassName()), kind, definition.getClassName(),
-                definition.getName(), help, objectMapper.valueToTree(definition.getSchema()), uiSchema);
+        return new RuleTypeResponse(RuleTypeAliases.typeId(kind, definition.getClassName()), kind, definition.getClassName(),
+                definition.getName(), help, objectMapper.valueToTree(definition.getSchema()), uiSchema,
+                definition.getCapabilities(), definition.getGuide());
     }
 
     private static String rjsfWidget(String legacyType) {
@@ -798,14 +913,12 @@ public class ApiV5ManagementService {
     private static String stringValue(Object value) {
         return value == null ? null : String.valueOf(value);
     }
-    private String typeId(String kind, String className) { return kind + "--" + className.substring(className.lastIndexOf('.') + 1).replaceAll("([a-z])([A-Z])", "$1-$2").toLowerCase(); }
-
-    NetworkResponse networkResponse(Network n) { return new NetworkResponse(n.getId(), Boolean.TRUE.equals(n.getPublished()), n.getAcronym(), n.getName(), n.getInstitutionName(), n.getInstitutionAcronym(), n.getOriginURL(), n.getMetadataPrefix(), n.getMetadataStoreSchema(), n.getSets(), n.getAttributes(), n.getProperties(), n.getScheduleCronExpression(), id(n.getPrevalidator()), id(n.getValidator()), id(n.getTransformer()), id(n.getSecondaryTransformer()), n.getTags().stream().sorted().toList()); }
+    NetworkResponse networkResponse(Network n) { return new NetworkResponse(n.getId(), Boolean.TRUE.equals(n.getPublished()), n.getAcronym(), n.getName(), n.getInstitutionName(), n.getInstitutionAcronym(), n.getOriginURL(), n.getMetadataPrefix(), n.getMetadataStoreSchema(), n.getSets(), n.getAttributes(), n.getProperties(), n.getScheduleCronExpression(), id(n.getPrevalidator()), id(n.getValidator()), id(n.getTransformer()), id(n.getSecondaryTransformer()), n.getTags().stream().sorted().toList(), n.getResourceLinkXpaths()); }
     private ValidatorResponse validatorResponse(Validator v) { return new ValidatorResponse(v.getId(), v.getName(), v.getDescription(), v.getRules().stream().map(this::validatorRuleResponse).toList()); }
     private TransformerResponse transformerResponse(Transformer t) { return new TransformerResponse(t.getId(), t.getName(), t.getDescription(), t.getRules().stream().sorted(Comparator.comparing(TransformerRule::getRunorder)).map(this::transformerRuleResponse).toList()); }
     private RuleResponse validatorRuleResponse(ValidatorRule r) { return ruleResponse(r.getId(), r.getName(), r.getDescription(), r.getMandatory(), r.getQuantifier() == null ? null : r.getQuantifier().name(), null, r.getJsonserialization(), "validator"); }
     private RuleResponse transformerRuleResponse(TransformerRule r) { return ruleResponse(r.getId(), r.getName(), r.getDescription(), null, null, r.getRunorder(), r.getJsonserialization(), "transformer"); }
-    private RuleResponse ruleResponse(Long id, String name, String description, Boolean mandatory, String quantifier, Integer order, String json, String kind) { try { ObjectNode node = (ObjectNode) objectMapper.readTree(RuleTypeAliases.resolve(json)); String className = node.remove("@class").asText(); return new RuleResponse(id, typeId(kind, className), className, name, description, mandatory, quantifier, order, node); } catch (Exception exception) { throw new ApiV5Exception(HttpStatus.INTERNAL_SERVER_ERROR, "RULE_SERIALIZATION_INVALID", "Stored rule cannot be represented"); } }
+    private RuleResponse ruleResponse(Long id, String name, String description, Boolean mandatory, String quantifier, Integer order, String json, String kind) { try { ObjectNode node = (ObjectNode) objectMapper.readTree(RuleTypeAliases.resolve(json)); String className = node.remove("@class").asText(); return new RuleResponse(id, RuleTypeAliases.typeId(kind, className), className, name, description, mandatory, quantifier, order, node); } catch (Exception exception) { throw new ApiV5Exception(HttpStatus.INTERNAL_SERVER_ERROR, "RULE_SERIALIZATION_INVALID", "Stored rule cannot be represented"); } }
     private SnapshotResponse snapshotResponse(NetworkSnapshot s) { return new SnapshotResponse(s.getId(), s.getNetwork() == null ? null : s.getNetwork().getId(), s.getPreviousSnapshotId(), s.getStatus().name(), s.getIndexStatus().name(), ApiV5NetworkSummaryService.utc(s.getStartTime()), ApiV5NetworkSummaryService.utc(s.getLastIncrementalTime()), ApiV5NetworkSummaryService.utc(s.getEndTime()), s.getSize(), s.getValidSize(), s.getTransformedSize(), s.isDeleted(), s.getIndexingResults().results()); }
     public List<TaskManager.ExecutionSnapshot> executions() {
         return actions.getExecutor() instanceof LegacyNetworkActionExecutor legacy
@@ -827,6 +940,19 @@ public class ApiV5ManagementService {
     private CommandReceipt receipt(Long id, CommandType type, String result, String message) { return new CommandReceipt(UUID.randomUUID().toString(), id, type, result, OffsetDateTime.now(ZoneOffset.UTC), "/api/v5/networks/" + id + "/runtime", message); }
     private Network requireNetwork(Long id) { return networks.findById(id).orElseThrow(() -> notFound("NETWORK_NOT_FOUND", "Network " + id + " was not found")); }
     private Validator requireValidator(Long id) { return validators.findById(id).orElseThrow(() -> notFound("VALIDATOR_NOT_FOUND", "Validator " + id + " was not found")); }
+    private Validator lockValidator(Long id) {
+        Validator validator = entityManager == null ? requireValidator(id)
+                : entityManager.find(Validator.class, id, LockModeType.PESSIMISTIC_WRITE);
+        if (validator == null) throw notFound("VALIDATOR_NOT_FOUND", "Validator was not found");
+        return validator;
+    }
+
+    private Transformer lockTransformer(Long id) {
+        Transformer transformer = entityManager == null ? requireTransformer(id)
+                : entityManager.find(Transformer.class, id, LockModeType.PESSIMISTIC_WRITE);
+        if (transformer == null) throw notFound("TRANSFORMER_NOT_FOUND", "Transformer was not found");
+        return transformer;
+    }
     private Transformer requireTransformer(Long id) { return transformers.findById(id).orElseThrow(() -> notFound("TRANSFORMER_NOT_FOUND", "Transformer " + id + " was not found")); }
     private NetworkSnapshot requireSnapshot(Long id) { return snapshots.findById(id).orElseThrow(() -> notFound("SNAPSHOT_NOT_FOUND", "Snapshot " + id + " was not found")); }
     private Validator optionalValidator(Long id) { return id == null ? null : requireValidator(id); }

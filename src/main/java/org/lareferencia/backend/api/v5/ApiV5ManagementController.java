@@ -230,6 +230,20 @@ public class ApiV5ManagementController {
     @PostMapping(path = "/validators/{id}/rules", consumes = MediaType.APPLICATION_JSON_VALUE) @PreAuthorize("hasRole('ADMIN')") public ResponseEntity<RuleResponse> addValidatorRule(@PathVariable Long id, @Valid @RequestBody RuleRequest request) { return ResponseEntity.status(HttpStatus.CREATED).body(service.addValidatorRule(id, request)); }
     @PutMapping(path = "/validators/{id}/rules/{ruleId}", consumes = MediaType.APPLICATION_JSON_VALUE) @PreAuthorize("hasRole('ADMIN')") public RuleResponse updateValidatorRule(@PathVariable Long id, @PathVariable Long ruleId, @Valid @RequestBody RuleRequest request) { return service.updateValidatorRule(id, ruleId, request); }
     @DeleteMapping("/validators/{id}/rules/{ruleId}") @PreAuthorize("hasRole('ADMIN')") public ResponseEntity<Void> deleteValidatorRule(@PathVariable Long id, @PathVariable Long ruleId) { service.deleteValidatorRule(id, ruleId); return ResponseEntity.noContent().build(); }
+
+    @PostMapping("/validators/{id}/rules/copies")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<List<RuleResponse>> copyValidatorRules(@PathVariable Long id, @Valid @RequestBody RuleCopiesRequest request) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.copyValidatorRules(id, request.rules()));
+    }
+
+    @PostMapping("/validators/{id}/rules/delete")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<Void> deleteValidatorRules(@PathVariable Long id, @Valid @RequestBody RuleSelectionRequest request) {
+        service.deleteValidatorRules(id, request.ruleIds());
+        return ResponseEntity.noContent().build();
+    }
+
     @PutMapping(path = "/validators/{id}/rules/order", consumes = MediaType.APPLICATION_JSON_VALUE) @PreAuthorize("hasRole('ADMIN')") public List<RuleResponse> reorderValidatorRules(@PathVariable Long id, @Valid @RequestBody RuleOrderRequest request) { return service.reorderValidatorRules(id, request); }
 
     @GetMapping("/transformers") @PreAuthorize("hasRole('ADMIN')") public PageResponse<TransformerResponse> transformers(@RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "25") int size) { return service.listTransformers(validPage(page), validSize(size)); }
@@ -248,6 +262,20 @@ public class ApiV5ManagementController {
     @PostMapping(path = "/transformers/{id}/rules", consumes = MediaType.APPLICATION_JSON_VALUE) @PreAuthorize("hasRole('ADMIN')") public ResponseEntity<RuleResponse> addTransformerRule(@PathVariable Long id, @Valid @RequestBody RuleRequest request) { return ResponseEntity.status(HttpStatus.CREATED).body(service.addTransformerRule(id, request)); }
     @PutMapping(path = "/transformers/{id}/rules/{ruleId}", consumes = MediaType.APPLICATION_JSON_VALUE) @PreAuthorize("hasRole('ADMIN')") public RuleResponse updateTransformerRule(@PathVariable Long id, @PathVariable Long ruleId, @Valid @RequestBody RuleRequest request) { return service.updateTransformerRule(id, ruleId, request); }
     @DeleteMapping("/transformers/{id}/rules/{ruleId}") @PreAuthorize("hasRole('ADMIN')") public ResponseEntity<Void> deleteTransformerRule(@PathVariable Long id, @PathVariable Long ruleId) { service.deleteTransformerRule(id, ruleId); return ResponseEntity.noContent().build(); }
+
+    @PostMapping("/transformers/{id}/rules/copies")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<List<RuleResponse>> copyTransformerRules(@PathVariable Long id, @Valid @RequestBody RuleCopiesRequest request) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(service.copyTransformerRules(id, request.rules()));
+    }
+
+    @PostMapping("/transformers/{id}/rules/delete")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<Void> deleteTransformerRules(@PathVariable Long id, @Valid @RequestBody RuleSelectionRequest request) {
+        service.deleteTransformerRules(id, request.ruleIds());
+        return ResponseEntity.noContent().build();
+    }
+
     @PutMapping(path = "/transformers/{id}/rules/order", consumes = MediaType.APPLICATION_JSON_VALUE) @PreAuthorize("hasRole('ADMIN')") public List<RuleResponse> reorderTransformerRules(@PathVariable Long id, @Valid @RequestBody RuleOrderRequest request) { return service.reorderTransformerRules(id, request); }
 
     @GetMapping("/rule-types") @PreAuthorize("hasRole('ADMIN')") public List<RuleTypeResponse> ruleTypes(@RequestParam(required = false) String kind, @RequestParam(required = false) String locale) { return service.ruleTypes(kind, locale == null ? Locale.ROOT : Locale.forLanguageTag(locale)); }

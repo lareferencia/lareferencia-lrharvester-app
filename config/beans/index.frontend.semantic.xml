@@ -108,17 +108,8 @@
 	</bean>
 
 
-	<bean id="semanticDeleteWorker" class="org.lareferencia.core.worker.indexing.FullUnindexerWorker"
-		scope="prototype">
-		<constructor-arg>
-			<value>${frontend.solr.url}</value>
-		</constructor-arg>
-
-		<property name="serialLaneId" value="1"/>
-
-		<property name="solrNetworkIDField" value="network_acronym_str"/>
-		<property name="solrRecordIDField" value="id"/>
-
+	<bean id="semanticDeleteWorker" parent="frontendDeleteWorker" scope="prototype">
+		<property name="solrUrl" value="${semantic.solr.url:${frontend.solr.url}}"/>
 	</bean>
 
 

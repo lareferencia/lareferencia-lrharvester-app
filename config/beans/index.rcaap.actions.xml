@@ -118,6 +118,11 @@
 
         <property name="solrNetworkIDField" value="network_acronym_str"/>
         <property name="solrRecordIDField" value="id"/>
+        <property name="indexerUrls">
+            <map>
+                <entry key="rcaapIndexerWorker" value="${frontend.solr.url}"/>
+            </map>
+        </property>
     </bean>
 
     <bean id="rcaapEntitySimpleIndexerSolr"

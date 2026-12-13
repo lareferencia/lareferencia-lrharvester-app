@@ -51,15 +51,18 @@ public class ApiV5DashboardCompatibilityController {
     private final DateHelper dates;
     private final ApiV5DiagnosticsService diagnostics;
 
+    private final ResourceLinkService resourceLinks;
+
     public ApiV5DashboardCompatibilityController(NetworkRepository networks, NetworkSnapshotRepository snapshots,
             IValidationStatisticsService statistics, LocalAuthorizationService authorization, DateHelper dates,
-            ApiV5DiagnosticsService diagnostics) {
+            ApiV5DiagnosticsService diagnostics, ResourceLinkService resourceLinks) {
         this.networks = networks;
         this.snapshots = snapshots;
         this.statistics = statistics;
         this.authorization = authorization;
         this.dates = dates;
         this.diagnostics = diagnostics;
+        this.resourceLinks = resourceLinks;
     }
 
     @GetMapping("/harvesting/source/list")
@@ -92,7 +95,8 @@ public class ApiV5DashboardCompatibilityController {
 
     @GetMapping("/harvesting/source/{acronym}/history/{startDate}/{endDate}")
     public Page<Harvest> historyBetween(@PathVariable String acronym, @PathVariable String startDate,
-            @PathVariable String endDate, Pageable pageable, Authentication authentication) {
+            @PathVariable String endDate, Pageable pageable,
+            @RequestParam(defaultValue = "false") boolean availableOnly, Authentication authentication) {
         Network network = network(acronym, authentication);
         LocalDateTime from;
         LocalDateTime to;
@@ -101,6 +105,10 @@ public class ApiV5DashboardCompatibilityController {
             to = dates.parseDate(endDate).toLocalDate().atTime(LocalTime.MAX);
         } catch (RuntimeException exception) {
             throw new ApiV5Exception(HttpStatus.BAD_REQUEST, "INVALID_DATE", "Invalid history date range");
+        }
+        if (availableOnly) {
+            return snapshots.findByNetworkAndStatusAndDeletedFalseAndEndTimeBetween(network, SnapshotStatus.VALID,
+                    from, to, historyPage(pageable)).map(Harvest::new);
         }
         return snapshots.findByNetworkAndStatusAndEndTimeBetween(network, SnapshotStatus.VALID,
                 from, to, historyPage(pageable)).map(Harvest::new);
@@ -206,6 +214,18 @@ public class ApiV5DashboardCompatibilityController {
     @GetMapping(value = "/validation/source/{acronym}/{snapshotId}/metadata", produces = MediaType.APPLICATION_JSON_VALUE)
     public HistoricalXml metadata(@PathVariable String acronym, @PathVariable Long snapshotId,
             @RequestParam(required = false) String identifier, Authentication authentication) {
+        requireReportRecord(acronym, snapshotId, identifier, authentication);
+        return new HistoricalXml(diagnostics.historicalXml(snapshotId, identifier));
+    }
+
+    @GetMapping("/validation/source/{acronym}/{snapshotId}/resource-links")
+    public List<String> resourceLinks(@PathVariable String acronym, @PathVariable Long snapshotId,
+            @RequestParam String identifier, Authentication authentication) {
+        NetworkSnapshot snapshot = requireReportRecord(acronym, snapshotId, identifier, authentication);
+        return resourceLinks.resolve(snapshot, identifier);
+    }
+
+    private NetworkSnapshot requireReportRecord(String acronym, Long snapshotId, String identifier, Authentication authentication) {
         NetworkSnapshot snapshot = snapshot(acronym, snapshotId, authentication);
         if (identifier == null || identifier.isBlank())
             throw new ApiV5Exception(HttpStatus.BAD_REQUEST, "IDENTIFIER_REQUIRED", "identifier is required");
@@ -218,7 +238,7 @@ public class ApiV5DashboardCompatibilityController {
         } catch (ValidationStatisticsException exception) {
             throw diagnosticFailure(exception);
         }
-        return new HistoricalXml(diagnostics.historicalXml(snapshotId, identifier));
+        return snapshot;
     }
 
     public record HistoricalXml(String xml) {}
@@ -300,12 +320,12 @@ public class ApiV5DashboardCompatibilityController {
             String metadataPrefix, Boolean isValid, Boolean isTransformed,
             Map<String, List<String>> validOccurrencesByRuleID,
             Map<String, List<String>> invalidOccurrencesByRuleID,
-            List<String> validRulesID, List<String> invalidRulesID) {
+            List<String> validRulesID, List<String> invalidRulesID, List<String> notApplicableRulesID) {
         Record(ValidationStatObservation item) {
             this(item.getId(), item.getIdentifier(), item.getSnapshotId(), item.getOrigin(), item.getSetSpec(),
                     item.getMetadataPrefix(), item.getIsValid(), item.getIsTransformed(),
                     item.getValidOccurrencesByRuleID(), item.getInvalidOccurrencesByRuleID(),
-                    item.getValidRulesIDList(), item.getInvalidRulesIDList());
+                    item.getValidRulesIDList(), item.getInvalidRulesIDList(), item.getNotApplicableRuleIds());
         }
     }
 

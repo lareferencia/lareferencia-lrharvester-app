@@ -1,5 +1,8 @@
 package org.lareferencia.backend.api.v5;
 
+import org.lareferencia.core.worker.validation.RuleCapabilities;
+import org.lareferencia.core.worker.validation.RuleGuide;
+
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
@@ -28,7 +31,7 @@ public final class ApiV5Dtos {
             String institutionAcronym, String originUrl, String metadataPrefix, String metadataStoreSchema,
             List<String> sets, Map<String, Object> attributes, Map<String, Boolean> properties,
             String scheduleCronExpression, Long prevalidatorId, Long validatorId, Long transformerId,
-            Long secondaryTransformerId, List<String> tags) {
+            Long secondaryTransformerId, List<String> tags, Map<String, String> resourceLinkXpaths) {
     }
 
     public record NetworkSummaryResponse(Long id, boolean published, String acronym, String name,
@@ -47,7 +50,7 @@ public final class ApiV5Dtos {
             String institutionAcronym, Boolean published, @NotBlank String originUrl, String metadataPrefix,
             String metadataStoreSchema, List<String> sets, Map<String, Object> attributes,
             Map<String, Boolean> properties, String scheduleCronExpression, Long prevalidatorId, Long validatorId,
-            Long transformerId, Long secondaryTransformerId, List<String> tags) {
+            Long transformerId, Long secondaryTransformerId, List<String> tags, Map<String, String> resourceLinkXpaths) {
         public NetworkRequest(String acronym, String name, String institutionName, String institutionAcronym,
                 Boolean published, String originUrl, String metadataPrefix, String metadataStoreSchema,
                 List<String> sets, Map<String, Object> attributes, Map<String, Boolean> properties,
@@ -55,7 +58,7 @@ public final class ApiV5Dtos {
                 Long secondaryTransformerId) {
             this(acronym, name, institutionName, institutionAcronym, published, originUrl, metadataPrefix,
                 metadataStoreSchema, sets, attributes, properties, scheduleCronExpression, prevalidatorId,
-                validatorId, transformerId, secondaryTransformerId, null);
+                validatorId, transformerId, secondaryTransformerId, null, null);
         }
     }
 
@@ -77,10 +80,13 @@ public final class ApiV5Dtos {
             Boolean mandatory, String quantifier, Integer runOrder, JsonNode configuration) {
     }
 
+    public record RuleCopiesRequest(@NotEmpty List<@NotNull @Valid RuleRequest> rules) {}
+    public record RuleSelectionRequest(@NotEmpty List<@NotNull @Positive Long> ruleIds) {}
+
     public record RuleOrderRequest(@NotEmpty List<@Positive Long> ruleIds) {
     }
 
-    public record RuleConfigurationValidationRequest(@NotNull JsonNode configuration) {
+    public record RuleConfigurationValidationRequest(@NotNull JsonNode configuration, String profileName, String ruleName) {
     }
 
     /** Result of validating a rule configuration without changing persisted state. */
@@ -90,7 +96,7 @@ public final class ApiV5Dtos {
     public record UsageNetworkResponse(Long id, String acronym, String name, List<String> relations) {
     }
 
-    public record UsageResponse(boolean used, List<UsageNetworkResponse> networks) {
+    public record UsageResponse(boolean used, List<UsageNetworkResponse> networks, boolean darkL1) {
     }
 
     public record MetadataCleanupPreviewResponse(Long networkId, List<Long> protectedSnapshotIds,
@@ -113,7 +119,7 @@ public final class ApiV5Dtos {
      * JSON Schema form vocabulary rather than exposing the legacy Angular form.
      */
     public record RuleTypeResponse(String typeId, String kind, String className, String name, String help,
-            JsonNode schema, JsonNode uiSchema) {
+            JsonNode schema, JsonNode uiSchema, RuleCapabilities capabilities, RuleGuide guide) {
     }
 
     public record SnapshotResponse(Long id, Long networkId, Long previousSnapshotId, String status, String indexStatus,
@@ -158,7 +164,7 @@ public final class ApiV5Dtos {
             String setSpec, String metadataPrefix, String networkAcronym, String repositoryName,
             String institutionName, Boolean valid, Boolean transformed, List<String> validRuleIds,
             List<String> invalidRuleIds, Map<String, List<String>> validOccurrencesByRuleId,
-            Map<String, List<String>> invalidOccurrencesByRuleId) {
+            Map<String, List<String>> invalidOccurrencesByRuleId, List<String> notApplicableRuleIds) {
     }
 
     public record RuleOccurrenceItemResponse(String value, Integer count) {
