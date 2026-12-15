@@ -14,6 +14,12 @@
         /doc:metadata/doc:element[@name='dc']/doc:element/doc:element[matches(@name, '^(prd|enr)_')]"/>
 
     <xsl:template name="emit-enrichments">
+        <!-- Rights statements alone do not identify a license. -->
+        <xsl:variable name="licenses" select="
+            $enrichments[@name='enr_license_l1']//doc:field[@name='value']/lrf:clean(.)"/>
+        <xsl:if test="empty($licenses[. != '' and not(starts-with(., 'RE_'))])">
+            <field name="enr_license_l1_str_mv">NO_LICENSE</field>
+        </xsl:if>
         <xsl:for-each-group select="$enrichments" group-by="@name">
             <xsl:variable name="qualifier" select="current-grouping-key()"/>
             <xsl:variable name="values" select="
@@ -30,8 +36,16 @@
                     </xsl:if>
                 </xsl:when>
                 <xsl:otherwise>
+                    <!-- Keep the original copyright notices and count each document once. -->
+                    <xsl:if test="$qualifier = 'enr_copyright' and exists($values[. != ''])">
+                        <field name="enr_has_copyright_str_mv">copyright_present</field>
+                    </xsl:if>
                     <xsl:for-each select="distinct-values($values)[. != '']">
-                        <field name="{$qualifier}_str_mv"><xsl:value-of select="."/></field>
+                        <xsl:variable name="target" select="
+                            if ($qualifier = 'enr_license_l1' and starts-with(., 'RE_')) then 'enr_rights_statement'
+                            else if ($qualifier = 'enr_license_l2' and starts-with(., 'RE_')) then 'enr_rights_statement_l2'
+                            else $qualifier"/>
+                        <field name="{$target}_str_mv"><xsl:value-of select="."/></field>
                     </xsl:for-each>
                 </xsl:otherwise>
             </xsl:choose>
