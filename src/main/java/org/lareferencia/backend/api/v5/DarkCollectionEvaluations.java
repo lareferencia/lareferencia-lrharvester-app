@@ -7,7 +7,6 @@ import java.util.Map;
 import java.util.UUID;
 import org.lareferencia.contrib.dark.services.DarkCollectionEvaluator;
 import org.lareferencia.contrib.dark.services.DarkCollectionEvaluator.Report;
-import org.lareferencia.contrib.dark.services.DarkProperties;
 import org.lareferencia.core.repository.jpa.NetworkRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,22 +16,20 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class DarkCollectionEvaluations {
-    public record Source(long networkId, String network, long snapshotId, long total) {}
+    public record Source(long networkId, String network, long snapshotId, long total, String sourceSchema) {}
     public record Status(UUID id, Source source, Long transformerId, String state, Report report, String error) {}
     private static final Logger LOG = LoggerFactory.getLogger(DarkCollectionEvaluations.class);
     private final NetworkRepository networks;
     private final DarkCollectionEvaluator evaluator;
-    private final DarkProperties properties;
     private final TaskScheduler scheduler;
     // One scan at a time, with a bounded set of immutable reports still available to open tabs.
     private final Map<UUID, Status> runs = new LinkedHashMap<>();
     private UUID active;
 
     public DarkCollectionEvaluations(NetworkRepository networks, DarkCollectionEvaluator evaluator,
-            DarkProperties properties, TaskScheduler scheduler) {
+            TaskScheduler scheduler) {
         this.networks = networks;
         this.evaluator = evaluator;
-        this.properties = properties;
         this.scheduler = scheduler;
     }
 
@@ -45,7 +42,7 @@ public class DarkCollectionEvaluations {
         if (catalog == null) throw new ApiV5Exception(HttpStatus.UNPROCESSABLE_ENTITY,
                 "NO_SNAPSHOT", "This network has no completed harvest");
         return new Selection(new Source(networkId, network.getAcronym(), catalog.snapshot().getSnapshotId(),
-                catalog.pages().getTotalCount()), catalog);
+                catalog.pages().getTotalCount(), catalog.sourceSchema()), catalog);
     }
 
     public Source source(long networkId) {
@@ -56,9 +53,8 @@ public class DarkCollectionEvaluations {
         var selected = select(networkId);
         if (snapshotId != selected.info().snapshotId()) throw new ApiV5Exception(HttpStatus.CONFLICT,
                 "SNAPSHOT_CHANGED", "The latest harvest changed. Review the new snapshot before evaluating.");
-        String schema = properties.getMetadataSchema();
         UUID id = UUID.randomUUID();
-        var run = new Status(id, selected.info(), transformerId, "RUNNING", new Report(0, 0, Map.of(), List.of()), null);
+        var run = new Status(id, selected.info(), transformerId, "RUNNING", new Report(0, 0, Map.of(), List.of(), Map.of()), null);
         synchronized (this) {
             if (active != null) throw new ApiV5Exception(HttpStatus.CONFLICT,
                     "EVALUATION_BUSY", "Another collection evaluation is in progress");
@@ -67,7 +63,7 @@ public class DarkCollectionEvaluations {
             runs.put(id, run);
         }
         try {
-            scheduler.schedule(() -> execute(run, selected.catalog(), schema), Instant.now());
+            scheduler.schedule(() -> execute(run, selected.catalog()), Instant.now());
         } catch (RuntimeException e) {
             synchronized (this) {
                 active = null;
@@ -78,9 +74,9 @@ public class DarkCollectionEvaluations {
         return run;
     }
 
-    private void execute(Status run, DarkCollectionEvaluator.Source catalog, String schema) {
+    private void execute(Status run, DarkCollectionEvaluator.Source catalog) {
         try {
-            evaluator.evaluate(catalog, run.transformerId(), schema, report -> update(run, "RUNNING", report, null));
+            evaluator.evaluate(catalog, run.transformerId(), report -> update(run, "RUNNING", report, null));
             update(run, "COMPLETED", status(run.id()).report(), null);
         } catch (Exception e) {
             LOG.warn("Collection evaluation {} failed for snapshot {}", run.id(), run.source().snapshotId(), e);

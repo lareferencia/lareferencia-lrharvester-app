@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.lareferencia.contrib.dark.client.DarkMinterClient;
 import org.lareferencia.contrib.dark.domain.DarkTrackingRecord;
 import org.lareferencia.contrib.dark.domain.DarkTrackingRecordId;
@@ -53,20 +55,23 @@ class ApiV5DarkL1WorkflowTest {
 
     private final ObjectMapper json = new ObjectMapper();
     private final DarkProperties properties = new DarkProperties();
-    private final DarkLevel1MetadataService builtIn = new DarkLevel1MetadataService();
+    private final DarkLevel1MetadataService outputReader = new DarkLevel1MetadataService();
     private final TransformerRepository repository = mock(TransformerRepository.class);
     private final RuleSerializer serializer = new RuleSerializer();
     private DarkL1TransformerService profiles;
 
     @BeforeEach void configureHarvester() {
-        properties.setMetadataSchema("xoai");
         properties.setAuthorityId("test");
         var validator = new ValidationService();
         setField(validator, "serializer", serializer);
-        profiles = new DarkL1TransformerService(repository, validator, builtIn);
+        profiles = new DarkL1TransformerService(repository, validator, outputReader);
     }
 
     private Long importPackagedBaseProfile() throws Exception {
+        return importProfile("dark-l1-base-v1.json");
+    }
+
+    private Long importProfile(String filename) throws Exception {
         var schemas = new ValidatorRuleSchemaService();
         setField(schemas, "messageSource", new StaticMessageSource());
         schemas.init();
@@ -78,7 +83,7 @@ class ApiV5DarkL1WorkflowTest {
             when(repository.findById(42L)).thenReturn(Optional.of(imported));
             return imported;
         });
-        try (var input = getClass().getResourceAsStream("/transformers/dark-l1-base-v1.json")) {
+        try (var input = getClass().getResourceAsStream("/transformers/" + filename)) {
             assertNotNull(input);
             return admin.importTransformer(json.readTree(input)).id();
         }
@@ -87,7 +92,125 @@ class ApiV5DarkL1WorkflowTest {
     private Map<String, Object> transformXml(String xml) throws Exception {
         var profile = profiles.load(importPackagedBaseProfile());
         var record = OAIRecord.create(ID, null, "source", false);
-        return profiles.transform(profile, new SnapshotMetadata(6L), record, new OAIRecordMetadata(ID, xml), null);
+        return profiles.transform(profile, new SnapshotMetadata(6L), record, new OAIRecordMetadata(ID, xml));
+    }
+
+    @Test void dictionariesFillMissingTypesWithoutOverridingKnownConcepts() throws Exception {
+        var profile = profiles.load(importPackagedBaseProfile());
+        var record = OAIRecord.create(ID, null, "source", false);
+        var snapshot = new SnapshotMetadata(6L);
+        var input = new OAIRecordMetadata(ID, XML);
+        input.addFieldOcurrence("dc.type.por", "Artigo de evento");
+        input.addFieldOcurrence("dc.rights.none", "Acesso aberto");
+        var result = profiles.transform(profile, snapshot, record, input);
+        assertEquals("http://purl.org/coar/resource_type/c_5794", result.get("resource_type"));
+        assertEquals("http://purl.org/coar/access_right/c_abf2", result.get("rights"));
+
+        var mixed = new OAIRecordMetadata(ID, XML);
+        mixed.addFieldOcurrence("dc.type.none", "Videograbación");
+        mixed.addFieldOcurrence("dc.type.driver", "info:eu-repo/semantics/bachelorThesis");
+        assertEquals("http://purl.org/coar/resource_type/c_7a1f",
+                profiles.transform(profile, snapshot, record, mixed).get("resource_type"));
+
+        var unknown = new OAIRecordMetadata(ID, XML);
+        unknown.addFieldOcurrence("dc.type.none", "Archivos comprimidos");
+        assertFalse(profiles.transform(profile, snapshot, record, unknown).containsKey("resource_type"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", ".none", ".spa"})
+    void fallsBackToEditionThenCitationOnlyForAnUnambiguousYear(String suffix) throws Exception {
+        var profile = profiles.load(importPackagedBaseProfile());
+        var record = OAIRecord.create(ID, null, "source", false);
+        var snapshot = new SnapshotMetadata(6L);
+        for (String[] sample : List.of(
+                new String[]{"2017", "Año 2019", "Autor (2018).", "2017"},
+                new String[]{"%0-%12-%01", "Núm. 39, Año 2019:", "Autor (2018).", "2019"},
+                new String[]{"252", "Núm. 2022", "Autor (2018).", "2018"},
+                new String[]{"23-02-14", "Año 2019 / 2020", "Autor (2018) y (2019)", ""})) {
+            var input = new OAIRecordMetadata(ID, XML);
+            input.addFieldOcurrence("dc.date.issued" + suffix, sample[0]);
+            input.addFieldOcurrence("dc.relation.citationedition" + suffix, sample[1]);
+            input.addFieldOcurrence("dc.identifier.citation" + suffix, sample[2]);
+            input.addFieldOcurrence("dc.date.accessioned", "2024");
+            input.addFieldOcurrence("dc.rights", "Copyright 2023");
+            var result = profiles.transform(profile, snapshot, record, input);
+            assertEquals(sample[3], result.getOrDefault("year", "").toString());
+        }
+    }
+
+    @Test void openAireProfileUsesNativeFieldsAndPreservesDepositXml() throws Exception {
+        var payloads = new DarkStagePayloadService(properties,
+                new UrlExtractionService(), outputReader, profiles);
+        var profile = profiles.load(importProfile("dark-l1-xoai-openaire.json"));
+        String xml = """
+                <metadata><element name="datacite">
+                  <element name="titles"><element name="title"><field name="value">Native title</field></element></element>
+                  <element name="identifier"><field name="value">https://hdl.handle.net/123/45</field></element>
+                  <element name="rights"><field name="rightsURI">http://purl.org/coar/access_right/c_abf2</field></element>
+                </element>
+                <element name="oaire"><element name="resourceType">
+                  <field name="uri">http://purl.org/coar/resource_type/c_bdcc</field>
+                </element></element>
+                <element name="dc">
+                  <element name="publisher"><field name="value">Press</field></element>
+                  <element name="language"><field name="value">por</field></element>
+                </element></metadata>
+                """;
+        var request = payloads.prepare(new DarkStagePayloadService.Profile(profile, null), new SnapshotMetadata(6L), OAIRecord.create(ID, null, "source", false),
+                xml, "xoai_openaire");
+        var packaged = payloads.prepare(payloads.loadProfile(null, "xoai_openaire"), new SnapshotMetadata(6L),
+                OAIRecord.create(ID, null, "source", false), xml, "xoai_openaire");
+        assertEquals(request.getMinimalMetadata(), packaged.getMinimalMetadata());
+        assertEquals(request.getTarget(), packaged.getTarget());
+        assertEquals("http://purl.org/coar/resource_type/c_bdcc", request.getMinimalMetadata().get("resource_type"));
+        assertEquals("http://purl.org/coar/access_right/c_abf2", request.getMinimalMetadata().get("rights"));
+        assertEquals("pt", request.getMinimalMetadata().get("language"));
+        assertEquals("Press", request.getMinimalMetadata().get("publisher"));
+        assertEquals("Native title", request.getMinimalMetadata().get("title"));
+        assertEquals("https://hdl.handle.net/123/45", request.getTarget());
+        assertEquals(xml, request.getOriginalMetadata());
+        assertEquals("xoai_openaire", request.getMetadataSchema());
+    }
+
+    @Test void packagedProfileSelectsTheLandingPageAndKeepsTheDoi() throws Exception {
+        var payloads = new DarkStagePayloadService(properties,
+                new UrlExtractionService(), outputReader, profiles);
+        var profile = profiles.load(importPackagedBaseProfile());
+        var record = OAIRecord.create(ID, null, "source", false);
+        var snapshot = new SnapshotMetadata(6L);
+        String input = XML.replace("<element name=\"identifier\">", """
+                <element name="identifier">
+                  <element name="doi"><field name="value">https://doi.org/10.1234/abc</field></element>
+                  <element name="uri"><field name="value">https://repo.org/handle/1/2</field></element>
+                """);
+        var request = payloads.prepare(new DarkStagePayloadService.Profile(profile, null), snapshot, record, input, "xoai");
+        var packaged = payloads.prepare(payloads.loadProfile(null, "xoai"), new SnapshotMetadata(6L),
+                OAIRecord.create(ID, null, "source", false), input, "xoai");
+        assertEquals(request.getMinimalMetadata(), packaged.getMinimalMetadata());
+        assertEquals(request.getTarget(), packaged.getTarget());
+        assertEquals("https://repo.org/handle/1/2", request.getTarget());
+        assertEquals(input, request.getOriginalMetadata());
+        assertEquals("xoai", request.getMetadataSchema());
+        var identifiers = (List<?>) request.getMinimalMetadata().get("alternate_identifiers");
+        assertTrue(identifiers.contains(Map.of("schema", "doi", "value", "10.1234/abc")));
+        assertTrue(identifiers.contains(Map.of("schema", "handle", "value", "hdl:1/2")));
+    }
+
+    @Test void invalidTargetFallsBackEvenWhenTheProfileRemovesTheIdentifier() throws Exception {
+        var payloads = new DarkStagePayloadService(properties,
+                new UrlExtractionService(), outputReader, profiles);
+        var profile = mock(org.lareferencia.core.worker.validation.ITransformer.class);
+        when(profile.transform(any(), any(), any())).thenAnswer(call -> {
+            OAIRecordMetadata working = call.getArgument(2);
+            working.removeFieldOcurrence("dc.identifier");
+            working.addFieldOcurrence("dark.title", "Atlas");
+            working.addFieldOcurrence("dark.target", "https://");
+            return true;
+        });
+        var request = payloads.prepare(new DarkStagePayloadService.Profile(profile, profiles.packaged("xoai")), new SnapshotMetadata(6L),
+                OAIRecord.create(ID, null, "source", false), XML, "xoai");
+        assertEquals("https://repository.example/item/1", request.getTarget());
     }
 
     @Test void packagedRulesAcceptXmlWithOnlyATitleAndNoTarget() throws Exception {
@@ -103,7 +226,10 @@ class ApiV5DarkL1WorkflowTest {
         var result = transformXml("""
                 <metadata><element name="dc">
                   <element name="title"><element name="none"><field name="value">Atlas</field></element></element>
-                  <element name="creator"><field name="value">Ana|||0000</field></element>
+                  <element name="creator">
+                    <element name="pt_BR"><field name="value">Ana|||0000</field></element>
+                    <element name="ID"><field name="value">1234</field></element>
+                  </element>
                   <element name="contributor">
                     <element name="corpauthor"><field name="value">Instituto</field></element>
                     <element name="editor"><field name="value">Editor</field></element>
@@ -132,16 +258,15 @@ class ApiV5DarkL1WorkflowTest {
         assertPreviewsAndSends(Map.of("title", "Sólo un título"));
     }
 
-    @Test void builtInMappingPreviewsAndSendsWithoutAuthorsOrYear() throws Exception {
+    @Test void defaultTemplatePreviewsAndSendsWithoutAuthorsOrYear() throws Exception {
         assertNull(properties.getL1TransformerId());
-        assertPreviewsAndSends(Map.of("title", "Sólo un título",
-                "alternate_identifiers", List.of(Map.of("schema", "oai", "value", ID))));
+        assertPreviewsAndSends(Map.of("title", "Sólo un título"));
         verifyNoInteractions(repository);
     }
 
     private void assertPreviewsAndSends(Map<String, Object> expectedL1) throws Exception {
-        var payloads = new DarkStagePayloadService(properties, new DarkOriginalMetadataTransformerService(),
-                new UrlExtractionService(), builtIn, profiles);
+        var payloads = new DarkStagePayloadService(properties,
+                new UrlExtractionService(), outputReader, profiles);
         var snapshot = new SnapshotMetadata(6L);
         var snapshots = mock(ISnapshotStore.class);
         when(snapshots.getSnapshotMetadata(6L)).thenReturn(snapshot);

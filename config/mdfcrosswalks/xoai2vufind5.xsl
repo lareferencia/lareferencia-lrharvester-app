@@ -150,10 +150,12 @@
                 return lrf:clean($value)
             )[. != '']"/>
 
+        <!-- Unqualified DSpace identifiers and sources have one language level
+             (including 'none'). Qualified values are one level deeper. -->
         <xsl:variable name="unqualifiedIdentifiers" as="xs:string*" select="
             distinct-values(
                 for $value in $dc/doc:element[@name='identifier']
-                    /doc:element[@name='none']//doc:field[@name='value'] except $enrichmentValues
+                    /doc:element/doc:field[@name='value'] except $enrichmentValues
                 return lrf:clean($value)
             )[. != '']"/>
 
@@ -184,7 +186,7 @@
         <xsl:variable name="sourceReferenceValues" as="xs:string*" select="
             distinct-values(
                 for $value in $dc/doc:element[@name='source']
-                    /doc:element[@name='none']//doc:field[@name='value'] except $enrichmentValues
+                    /doc:element/doc:field[@name='value'] except $enrichmentValues
                 return lrf:clean($value)
             )[. != '']"/>
 
