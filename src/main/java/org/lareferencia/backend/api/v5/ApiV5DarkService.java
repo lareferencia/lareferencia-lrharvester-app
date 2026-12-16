@@ -97,7 +97,7 @@ public class ApiV5DarkService {
                 .map(item -> new PreviewItem(item.oaiId(), item.ark(), item.localState(), item.valid(), item.error(), item.targetUrl(),
                         item.l1Bytes(), item.l2Bytes(), item.payloadBytes(), item.warnings(),
                         item.minimalMetadata() == null ? null : objectMapper.valueToTree(item.minimalMetadata()),
-                        item.originalMetadata())).toList();
+                        item.originalMetadata(), item.sourceSchema(), item.metadataSchema(), item.sourceXml())).toList();
         return new PreviewResponse(items);
     }
 

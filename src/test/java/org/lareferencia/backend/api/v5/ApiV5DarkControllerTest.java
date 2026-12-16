@@ -54,7 +54,7 @@ class ApiV5DarkControllerTest {
     void previewReturnsPayloadShape() throws Exception {
         when(service.preview(eq("12345"), any())).thenReturn(new ApiV5DarkDtos.PreviewResponse(List.of(
                 new ApiV5DarkDtos.PreviewItem("oai:test:1", "ark:123/1", "PUBLISHED", true, null,
-                        "https://example.org/item", 12, 34, 56, List.of(), null, null))));
+                        "https://example.org/item", 12, 34, 56, List.of(), null, null, "xoai", "xoai", null))));
         var admin = new UsernamePasswordAuthenticationToken("admin", "n/a",
                 List.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
         mvc.perform(post("/api/v5/dark/naans/12345/preview").principal(admin)

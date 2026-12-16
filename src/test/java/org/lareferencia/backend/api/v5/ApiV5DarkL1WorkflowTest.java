@@ -258,6 +258,17 @@ class ApiV5DarkL1WorkflowTest {
         assertPreviewsAndSends(Map.of("title", "Sólo un título"));
     }
 
+    @Test void convertsOnlyL2WithTheRegisteredOpenAireCrosswalk() throws Exception {
+        var formats = new org.lareferencia.core.metadata.MDFormatTransformerService();
+        formats.setTransformers(List.of(new org.lareferencia.core.metadata.XsltMDFormatTransformer(
+                "xoai", "xoai_openaire", "config/mdfcrosswalks/xoai2xoai_openaire.xsl")));
+        var crosswalks = new DarkCrosswalks(formats);
+        assertEquals(Map.of("xoai", List.of("xoai_openaire")), crosswalks.available());
+        assertFalse(crosswalks.supports("xoai", "vufind5"));
+        properties.getStage().setL2FormatsBySchema(Map.of("xoai", "xoai_openaire"));
+        assertPreviewsAndSends(Map.of("title", "Sólo un título"), crosswalks);
+    }
+
     @Test void defaultTemplatePreviewsAndSendsWithoutAuthorsOrYear() throws Exception {
         assertNull(properties.getL1TransformerId());
         assertPreviewsAndSends(Map.of("title", "Sólo un título"));
@@ -265,13 +276,19 @@ class ApiV5DarkL1WorkflowTest {
     }
 
     private void assertPreviewsAndSends(Map<String, Object> expectedL1) throws Exception {
+        assertPreviewsAndSends(expectedL1, null);
+    }
+
+    private void assertPreviewsAndSends(Map<String, Object> expectedL1, DarkCrosswalks crosswalks) throws Exception {
         var payloads = new DarkStagePayloadService(properties,
                 new UrlExtractionService(), outputReader, profiles);
         var snapshot = new SnapshotMetadata(6L);
         var snapshots = mock(ISnapshotStore.class);
         when(snapshots.getSnapshotMetadata(6L)).thenReturn(snapshot);
         var xmlStore = mock(IMetadataStore.class);
-        when(xmlStore.getMetadata(snapshot, "source")).thenReturn(XML);
+        setField(payloads, "crosswalks", crosswalks);
+        String input = crosswalks == null ? XML : XML.replace("<metadata>", "<metadata xmlns='http://www.lyncode.com/xoai'>");
+        when(xmlStore.getMetadata(snapshot, "source")).thenReturn(input);
         var catalog = mock(CatalogDatabaseManager.class);
         var network = new Network();
         network.setAttributes(Map.of("ark_naan", "12345"));
@@ -293,7 +310,16 @@ class ApiV5DarkL1WorkflowTest {
         assertTrue(preview.valid(), preview.error());
         assertEquals(expectedL1, preview.minimalMetadata());
         assertEquals("https://repository.example/item/1", preview.targetUrl());
-        assertEquals(XML, preview.originalMetadata());
+        if (crosswalks == null) {
+            assertEquals(XML, preview.originalMetadata());
+            assertNull(preview.sourceXml());
+        } else {
+            assertEquals(input, preview.sourceXml());
+            assertEquals("xoai_openaire", preview.metadataSchema());
+            assertTrue(preview.originalMetadata().contains("datacite"));
+            assertTrue(preview.originalMetadata().contains("Sólo un título"));
+            assertFalse(preview.originalMetadata().contains("name=\"dark\""));
+        }
         verify(rows, never()).save(any());
 
         var received = new AtomicReference<byte[]>();
@@ -328,6 +354,7 @@ class ApiV5DarkL1WorkflowTest {
             JsonNode sent = json.readTree(received.get());
             assertEquals(json.valueToTree(preview.minimalMetadata()), sent.get("minimal_metadata"));
             assertEquals(preview.targetUrl(), sent.get("target").asText());
+            assertEquals(preview.metadataSchema(), sent.get("metadata_schema").asText());
             assertEquals(preview.originalMetadata(), sent.get("original_metadata").asText());
             assertEquals(preview.payloadBytes().intValue(), received.get().length);
             assertEquals(DarkTrackingState.PUBLISHED, tracked.getState());

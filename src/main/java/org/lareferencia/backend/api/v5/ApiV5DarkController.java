@@ -33,6 +33,14 @@ public class ApiV5DarkController {
         this.service = service; this.runtimeConfiguration = runtimeConfiguration; this.authorization = authorization;
     }
 
+    @GetMapping("/metadata-options")
+    public java.util.Map<String, Object> metadataOptions() {
+        var templates = new java.util.LinkedHashMap<String, Object>();
+        for (String key : java.util.List.of("xoai", "xoai_openaire", "enrichment"))
+            templates.put(key, org.lareferencia.contrib.dark.services.DarkL1TransformerService.template(key));
+        return java.util.Map.of("templates", templates, "crosswalks", runtimeConfiguration.availableCrosswalks());
+    }
+
     @GetMapping("/configuration")
     public RuntimeConfiguration configuration() { return new RuntimeConfiguration(runtimeConfiguration.get()); }
 
