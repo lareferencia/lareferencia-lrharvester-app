@@ -4,8 +4,11 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
@@ -19,7 +22,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 
 import javax.xml.parsers.DocumentBuilderFactory;
 
@@ -32,6 +38,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.lareferencia.backend.app.MainApp;
+import org.lareferencia.backend.api.v5.ApiV5NetworkSummaryService;
 import org.lareferencia.core.domain.Network;
 import org.lareferencia.core.domain.NetworkSnapshot;
 import org.lareferencia.core.domain.SnapshotIndexStatus;
@@ -50,12 +57,14 @@ import org.lareferencia.core.service.management.SnapshotIndexingService;
 import org.lareferencia.core.service.validation.ValidationManifestStore;
 import org.lareferencia.core.service.validation.ValidatorFingerprint;
 import org.lareferencia.core.task.ApplicationActionCatalogService;
+import org.lareferencia.core.task.ApplicationActionPolicyException;
 import org.lareferencia.core.task.ApplicationWorkerConfigurationService;
 import org.lareferencia.core.task.NetworkAction;
 import org.lareferencia.core.task.NetworkActionkManager;
 import org.lareferencia.core.worker.NetworkRunningContext;
 import org.lareferencia.core.worker.indexing.FullUnindexerWorker;
 import org.lareferencia.core.worker.indexing.IndexerWorker;
+import org.lareferencia.core.worker.validation.RuleConfigurationException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -106,6 +115,7 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
     @Autowired private ApplicationContext context;
     @Autowired private SnapshotIndexingService indexing;
     @Autowired private ApplicationWorkerConfigurationService workers;
+    @Autowired private ApiV5NetworkSummaryService summaries;
     @Autowired private ValidationManifestStore manifests;
 
     private NetworkSnapshot snapshot;
@@ -285,6 +295,125 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
         }
     }
 
+    @Test
+    void thesisStepsSelectPublishedTypesWithoutChangingTheFrontend() throws Exception {
+        Network network = snapshot.getNetwork();
+        enableFrontendActions(network);
+        for (String action : List.of("THESIS_INDEXING_ACTION", "THESIS_DELETE_ACTION")) {
+            var entry = actionCatalog.require("legacy", action);
+            assertFalse(entry.isEnabled());
+            assertEquals("thesisIndexer", entry.getDefinition().path("workerKeys").path(0).asText());
+            actionCatalog.replace("legacy", action, true, entry.getConfiguration(), "test");
+        }
+        assertTrue(summaries.indexers(List.of()).contains("thesisIndexerWorker"));
+        assertFalse(context.containsBean("thesisIndexerWorker"));
+        assertFalse(context.containsBean("thesisDeleteWorker"));
+        var original = (ObjectNode) workers.configuration("legacy", "thesisIndexer");
+        var frontend = (ObjectNode) workers.configuration("legacy", "frontendIndexer");
+        var transformer = metadataTransformerService.getMDTransformer(network.getMetadataStoreSchema(), "vufind5");
+        // Only the crosswalk is stubbed. Keep the actual fingerprint used for incremental removals.
+        var id = new AtomicReference<String>();
+        doAnswer(call -> {
+            id.set(call.getArgument(1));
+            return null;
+        }).when(transformer).setParameter(eq("fingerprint"), anyString());
+        when(transformer.transformToString(any())).thenAnswer(call -> "<doc><field name='id'>" + id.get()
+                + "</field><field name='network_acronym_str'>" + network.getAcronym() + "</field></doc>");
+
+        try (var main = solrClient(); var thesis = createCollection("thesis")) {
+            var profile = original.deepCopy().put("solrUrl", thesis.getBaseURL());
+            assertThrows(ApplicationActionPolicyException.class, () -> workers.replace("legacy", "thesisIndexer",
+                    profile.deepCopy().put("solrUrl", main.getBaseURL() + "/"), "test"));
+            assertThrows(RuleConfigurationException.class, () -> workers.replace("legacy", "thesisIndexer",
+                    profile.deepCopy().put("filterExpression", "NOT campoMalEscrito"), "test"));
+            workers.replace("legacy", "thesisIndexer", profile, "test");
+            assertThrows(ApplicationActionPolicyException.class, () -> workers.replace("legacy", "frontendIndexer",
+                    frontend.deepCopy().put("solrUrl", thesis.getBaseURL()), "test"));
+            String master = publishType(snapshot, "semantic-fixture", "masterThesis", null);
+            String doctor = publishType(snapshot, "doctor", "doctoralThesis", null);
+            String bachelor = publishType(snapshot, "bachelor", "bachelorThesis", null);
+            var all = Set.of(master, doctor, bachelor);
+            snapshot.setSize(all.size());
+            snapshot.setValidSize(all.size());
+            publishAndCheck(snapshot, "FRONTEND_INDEXING_ACTION", "frontendIndexerWorker", main, all);
+            var before = documentVersions(main, network);
+            publishAndCheck(snapshot, "THESIS_INDEXING_ACTION", "thesisIndexerWorker", thesis, Set.of(master, doctor));
+            assertEquals(before, documentVersions(main, network));
+
+            var child = incrementalChild(snapshot);
+            publishType(child, "semantic-fixture", "article", "U");
+            publishAndCheck(child, "THESIS_INDEXING_ACTION", "thesisIndexerWorker", thesis, Set.of(doctor));
+            assertEquals(before, documentVersions(main, network));
+
+            // The new selection must include an unchanged record even with an empty delta.
+            workers.replace("legacy", "thesisIndexer", profile.deepCopy().put("filterExpression",
+                    "dc.type.driver=='info:eu-repo/semantics/bachelorThesis'"), "test");
+            var next = incrementalChild(child);
+            publishAndCheck(next, "FRONTEND_INDEXING_ACTION", "frontendIndexerWorker", main, all);
+            var republished = documentVersions(main, network);
+            publishAndCheck(next, "THESIS_INDEXING_ACTION", "thesisIndexerWorker", thesis, Set.of(bachelor));
+            assertEquals(republished, documentVersions(main, network));
+            networkActionManager.executeAction("THESIS_DELETE_ACTION", false, network);
+            await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
+                assertTrue(documentVersions(thesis, network).isEmpty());
+                assertEquals(SnapshotIndexStatus.UNKNOWN, indexing.workerStatus(next.getId(), "thesisIndexerWorker"));
+            });
+            assertEquals(republished, documentVersions(main, network));
+            assertEquals(SnapshotIndexStatus.INDEXED, indexing.workerStatus(next.getId(), "frontendIndexerWorker"));
+        } finally {
+            workers.replace("legacy", "thesisIndexer", original, "test");
+            for (String action : List.of("THESIS_INDEXING_ACTION", "THESIS_DELETE_ACTION")) {
+                actionCatalog.replace("legacy", action, false, actionCatalog.require("legacy", action).getConfiguration(), "test");
+            }
+        }
+    }
+
+    private String publishType(NetworkSnapshot target, String suffix, String type, String change) throws Exception {
+        String identifier = "oai:test:" + suffix;
+        String hash = org.lareferencia.core.repository.catalog.OAIRecord.generateIdFromIdentifier(identifier);
+        String xml = "<metadata><element name='dc'><element name='type'><element name='driver'>"
+                + "<field name='value'>info:eu-repo/semantics/" + type + "</field></element></element></element></metadata>";
+        String published = metadataStore.storeAndReturnHash(new SnapshotMetadata(target), xml);
+        var record = new ValidationRecord(hash, identifier, LocalDateTime.now(), true, true, published, Map.of());
+        record.setChangeType(change);
+        validationRepository.insertBatch(target.getId(), List.of(record));
+        return target.getNetwork().getAcronym() + "_" + hash;
+    }
+
+    private NetworkSnapshot incrementalChild(NetworkSnapshot parent) throws Exception {
+        var child = new NetworkSnapshot();
+        child.setNetwork(parent.getNetwork());
+        child.setPreviousSnapshotId(parent.getId());
+        child.setStatus(SnapshotStatus.VALID);
+        child.setEndTime(parent.getEndTime().plusSeconds(1));
+        child.setSize(parent.getSize());
+        child.setValidSize(parent.getValidSize());
+        child = snapshotRepository.saveAndFlush(child);
+        var metadata = new SnapshotMetadata(child);
+        validationDatabaseManager.copySnapshotDatabase(new SnapshotMetadata(parent), metadata);
+        validationDatabaseManager.openSnapshotForRead(metadata);
+        validationRepository.registerRuleIds(child.getId(), List.of());
+        var manifest = new ValidatorFingerprint(2, "SHA-256", "validation-pipeline-v2", "test");
+        manifest.setScope("INCREMENTAL");
+        manifests.write(metadata, manifest);
+        return child;
+    }
+
+    private void publishAndCheck(NetworkSnapshot target, String action, String key, HttpSolrClient client,
+            Set<String> expected) {
+        networkActionManager.executeAction(action, target.getPreviousSnapshotId() != null, target.getNetwork());
+        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
+            assertEquals(SnapshotIndexStatus.INDEXED, indexing.workerStatus(target.getId(), key));
+            assertEquals(expected, documentVersions(client, target.getNetwork()).keySet());
+        });
+    }
+
+    private Map<String, Long> documentVersions(HttpSolrClient client, Network network) throws Exception {
+        var query = new SolrQuery("network_acronym_str:" + network.getAcronym()).setFields("id", "_version_");
+        return client.query(query).getResults().stream().collect(Collectors.toMap(
+                doc -> doc.getFieldValue("id").toString(), doc -> (Long) doc.getFieldValue("_version_")));
+    }
+
     private static void addControlDocument(HttpSolrClient client, String acronym) throws Exception {
         var document = new SolrInputDocument();
         document.addField("id", acronym);
@@ -347,19 +476,7 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
             assertEquals(SnapshotIndexStatus.INDEXED, indexing.workerStatus(snapshot.getId(), "frontendIndexerWorker"));
 
             // Validation advanced, but the latest snapshot has never been published.
-            var child = new NetworkSnapshot();
-            child.setNetwork(network);
-            child.setPreviousSnapshotId(snapshot.getId());
-            child.setStatus(SnapshotStatus.VALID);
-            child.setEndTime(snapshot.getEndTime().plusSeconds(1));
-            child.setSize(1);
-            child.setValidSize(1);
-            child = snapshotRepository.saveAndFlush(child);
-            var metadata = new SnapshotMetadata(child);
-            validationDatabaseManager.copySnapshotDatabase(new SnapshotMetadata(snapshot), metadata);
-            var manifest = new ValidatorFingerprint(2, "SHA-256", "validation-pipeline-v2", "test");
-            manifest.setScope("INCREMENTAL");
-            manifests.write(metadata, manifest);
+            var child = incrementalChild(snapshot);
 
             var delete = context.getBean("semanticDeleteWorker", FullUnindexerWorker.class);
             delete.setRunningContext(new NetworkRunningContext(network));

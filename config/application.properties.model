@@ -93,7 +93,7 @@ default.solr.server=http://localhost:8983/solr
 
 # Frontend indexer configuration
 frontend.solr.url=http://localhost:8983/solr/biblio
-thesis.solr.url=http://localhost:8983/solr/biblio
+thesis.solr.url=http://localhost:8983/solr/thesis
 
 # OAI indexer configuration
 xoai.solr.url=http://localhost:8983/solr/oai
