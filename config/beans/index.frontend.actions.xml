@@ -22,12 +22,14 @@
   -->
 
 <beans xmlns="http://www.springframework.org/schema/beans"
+	xmlns:util="http://www.springframework.org/schema/util"
 	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:context="http://www.springframework.org/schema/context"
 	xmlns:jpa="http://www.springframework.org/schema/data/jpa" xmlns:p="http://www.springframework.org/schema/p"
 	xmlns:jdbc="http://www.springframework.org/schema/jdbc" xmlns:tx="http://www.springframework.org/schema/tx"
 	xmlns:solr="http://www.springframework.org/schema/data/solr"
 	xmlns:task="http://www.springframework.org/schema/task"
-	xsi:schemaLocation="http://www.springframework.org/schema/jdbc http://www.springframework.org/schema/jdbc/spring-jdbc.xsd
+	xsi:schemaLocation="http://www.springframework.org/schema/util http://www.springframework.org/schema/util/spring-util.xsd
+		http://www.springframework.org/schema/jdbc http://www.springframework.org/schema/jdbc/spring-jdbc.xsd
 		http://www.springframework.org/schema/beans http://www.springframework.org/schema/beans/spring-beans.xsd
 		http://www.springframework.org/schema/task http://www.springframework.org/schema/task/spring-task.xsd
 		http://www.springframework.org/schema/data/jpa http://www.springframework.org/schema/data/jpa/spring-jpa.xsd
@@ -36,23 +38,24 @@
 		
 		
 	<!-- ACTIONS -->		
+	<bean id="frontendIndexerConfiguration" class="org.lareferencia.core.task.WorkerConfigurationDescriptor">
+		<property name="key" value="frontendIndexer" /><property name="beanName" value="frontendIndexerWorker" />
+		<property name="operationProperties" value="executeDeletion,executeIndexing" />
+		<property name="properties"><list>
+			<bean class="org.lareferencia.core.task.WorkerConfigurationProperty"><property name="name" value="solrUrl" /><property name="description" value="URL de Solr" /><property name="type" value="string" /><property name="defaultValue" value="${frontend.solr.url}" /></bean>
+			<bean class="org.lareferencia.core.task.WorkerConfigurationProperty"><property name="name" value="indexDeletedRecords" /><property name="description" value="Indexar registros eliminados" /><property name="type" value="boolean" /><property name="defaultValue" value="false" /></bean>
+			<bean class="org.lareferencia.core.task.WorkerConfigurationProperty"><property name="name" value="indexNetworkAttributes" /><property name="description" value="Indexar atributos de la fuente" /><property name="type" value="boolean" /><property name="defaultValue" value="true" /></bean>
+		</list></property>
+	</bean>
+
 	<bean id="frontendIndexingNetworkAction" class="org.lareferencia.core.task.NetworkAction">
     	<property name="name" value="FRONTEND_INDEXING_ACTION"/>
     	<property name="description" value="Index Frontend"></property>
     	<property name="incremental" value="true"/>
     	<property name="runOnSchedule" value="true"/>
-    	<property name="workers">
-        <list>
-        	<value>frontendIndexerWorker</value>
-        </list>
-    	</property>
-		<property name="workerConfigurations"><list><bean class="org.lareferencia.core.task.WorkerConfigurationDescriptor">
-			<property name="key" value="frontendIndexer" /><property name="beanName" value="frontendIndexerWorker" />
-			<property name="properties"><list>
-				<bean class="org.lareferencia.core.task.WorkerConfigurationProperty"><property name="name" value="solrUrl" /><property name="description" value="URL de Solr" /><property name="type" value="string" /><property name="defaultValue" value="${frontend.solr.url}" /></bean>
-				<bean class="org.lareferencia.core.task.WorkerConfigurationProperty"><property name="name" value="indexDeletedRecords" /><property name="description" value="Indexar registros eliminados" /><property name="type" value="boolean" /><property name="defaultValue" value="false" /></bean>
-				<bean class="org.lareferencia.core.task.WorkerConfigurationProperty"><property name="name" value="indexNetworkAttributes" /><property name="description" value="Indexar atributos de la fuente" /><property name="type" value="boolean" /><property name="defaultValue" value="true" /></bean>
-			</list></property>
+		<property name="steps"><list><bean class="org.lareferencia.core.task.WorkerStep">
+			<constructor-arg ref="frontendIndexerConfiguration"/>
+			<constructor-arg value="INDEX"/>
 		</bean></list></property>
     	<property name="properties">
         <list>
@@ -72,15 +75,26 @@
 	<bean id="frontendDeleteAction" class="org.lareferencia.core.task.NetworkAction">
     	<property name="name" value="FRONTEND_DELETE_ACTION"/>
     	<property name="description" value="UnIndex Frontend"></property>
-    	<property name="workers">
-        <list>
-        	<value>frontendDeleteWorker</value>
-        </list>
-    	</property>
+		<property name="steps"><list><bean class="org.lareferencia.core.task.WorkerStep">
+			<constructor-arg ref="frontendIndexerConfiguration"/>
+			<constructor-arg value="UNINDEX"/>
+			<constructor-arg value="frontendDeleteWorker"/>
+			<constructor-arg><list>
+				<value>solrUrl</value>
+				<value>solrNetworkIDField</value>
+				<value>serialLaneId</value>
+			</list></constructor-arg>
+		</bean></list></property>
     </bean>
 		    
 		
     <!-- WORKERS -->
+	<util:map id="frontendPublisherUrls">
+		<entry key="frontendIndexerWorker" value="${frontend.solr.url}"/>
+		<entry key="semanticIndexerWorker" value="${semantic.solr.url:${frontend.solr.url}}"/>
+		<entry key="semanticDbIndexerWorker" value="${indexing.embeddings.solr-url:${frontend.solr.url}}"/>
+	</util:map>
+
 	<bean id="frontendIndexerWorker" class="org.lareferencia.core.worker.indexing.IndexerWorker"
 		scope="prototype">
 		<constructor-arg>
@@ -99,6 +113,7 @@
 		<property name="executeDeletion" value="true" />
 		<property name="executeIndexing" value="true" />
 		
+		<property name="indexerUrls" ref="frontendPublisherUrls"/>
 		<property name="indexDeletedRecords" value="false" />
 		<property name="indexNetworkAttributes" value="true" />
 
@@ -115,13 +130,7 @@
 		
 		<property name="solrNetworkIDField" value="network_acronym_str"/>
 		<property name="solrRecordIDField" value="id"/>
-		<property name="indexerUrls">
-			<map>
-				<entry key="frontendIndexerWorker" value="${frontend.solr.url}"/>
-				<entry key="semanticIndexerWorker" value="${semantic.solr.url:${frontend.solr.url}}"/>
-				<entry key="semanticDbIndexerWorker" value="${indexing.embeddings.solr-url:${frontend.solr.url}}"/>
-			</map>
-		</property>
+		<property name="indexerUrls" ref="frontendPublisherUrls"/>
 	</bean>
 	
 	

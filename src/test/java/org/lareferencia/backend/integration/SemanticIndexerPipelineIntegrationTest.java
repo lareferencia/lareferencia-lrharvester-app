@@ -2,6 +2,8 @@ package org.lareferencia.backend.integration;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -48,6 +50,8 @@ import org.lareferencia.core.service.management.SnapshotIndexingService;
 import org.lareferencia.core.service.validation.ValidationManifestStore;
 import org.lareferencia.core.service.validation.ValidatorFingerprint;
 import org.lareferencia.core.task.ApplicationActionCatalogService;
+import org.lareferencia.core.task.ApplicationWorkerConfigurationService;
+import org.lareferencia.core.task.NetworkAction;
 import org.lareferencia.core.task.NetworkActionkManager;
 import org.lareferencia.core.worker.NetworkRunningContext;
 import org.lareferencia.core.worker.indexing.FullUnindexerWorker;
@@ -101,6 +105,7 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
 
     @Autowired private ApplicationContext context;
     @Autowired private SnapshotIndexingService indexing;
+    @Autowired private ApplicationWorkerConfigurationService workers;
     @Autowired private ValidationManifestStore manifests;
 
     private NetworkSnapshot snapshot;
@@ -184,6 +189,108 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
     private static HttpSolrClient solrClient() {
         return new HttpSolrClient.Builder("http://" + solr.getHost() + ":"
                 + solr.getMappedPort(8983) + "/solr/biblio").build();
+    }
+
+    private HttpSolrClient createCollection(String name) throws Exception {
+        var create = solr.execInContainer("solr", "create", "-c", name);
+        assertEquals(0, create.getExitCode(), create.getStderr());
+        var client = new HttpSolrClient.Builder("http://" + solr.getHost() + ":"
+                + solr.getMappedPort(8983) + "/solr/" + name).build();
+        new SchemaRequest.AddField(Map.of("name", "network_acronym_str", "type", "string",
+                "stored", true, "indexed", true)).process(client);
+        return client;
+    }
+
+    private void enableFrontendActions(Network network) {
+        for (String action : List.of("FRONTEND_INDEXING_ACTION", "FRONTEND_DELETE_ACTION")) {
+            actionCatalog.replace("legacy", action, true, actionCatalog.require("legacy", action).getConfiguration(), "test");
+        }
+        networkActionManager.reconcileNetwork(network);
+    }
+
+    @Test
+    void frontendActionsShareTheConfiguredCollectionAndPreserveOtherNetworks() throws Exception {
+        Network network = snapshot.getNetwork();
+        String acronym = network.getAcronym();
+        var transformer = metadataTransformerService.getMDTransformer(network.getMetadataStoreSchema(), "vufind5");
+        when(transformer.transformToString(any())).thenReturn("<doc><field name='id'>" + acronym
+                + "</field><field name='network_acronym_str'>" + acronym + "</field></doc>");
+        enableFrontendActions(network);
+        assertFalse(workers.isAvailable("legacy", "frontendDeleteWorker"));
+        var original = (ObjectNode) workers.configuration("legacy", "frontendIndexer");
+        assertFalse(original.has("executeIndexing"));
+        assertFalse(original.has("executeDeletion"));
+
+        // Override only the global publisher. The XML default remains a separate control collection.
+        try (var control = solrClient(); var target = createCollection("frontend")) {
+            workers.replace("legacy", "frontendIndexer", original.deepCopy().put("solrUrl", target.getBaseURL()), "test");
+            addControlDocument(control, acronym);
+            addControlDocument(target, acronym + "OTHER");
+            var query = new SolrQuery("network_acronym_str:" + acronym);
+            networkActionManager.executeAction("FRONTEND_INDEXING_ACTION", false, network);
+            await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+                assertEquals(SnapshotIndexStatus.INDEXED, indexing.workerStatus(snapshot.getId(), "frontendIndexerWorker"));
+                assertEquals(1L, target.query(query).getResults().getNumFound());
+            });
+            networkActionManager.executeAction("FRONTEND_DELETE_ACTION", false, network);
+            await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+                assertEquals(0L, target.query(query).getResults().getNumFound());
+                assertEquals(SnapshotIndexStatus.UNKNOWN, indexing.workerStatus(snapshot.getId(), "frontendIndexerWorker"));
+            });
+            assertEquals(1L, target.query(new SolrQuery("id:" + acronym + "OTHER")).getResults().getNumFound());
+            assertEquals(1L, control.query(query).getResults().getNumFound());
+        } finally {
+            workers.replace("legacy", "frontendIndexer", original, "test");
+        }
+    }
+
+    @Test
+    void distinctLegacyDeleteDestinationRemainsActiveUntilAligned() throws Exception {
+        Network network = snapshot.getNetwork();
+        enableFrontendActions(network);
+        String acronym = network.getAcronym();
+        var original = (ObjectNode) workers.configuration("legacy", "frontendIndexer");
+        var oldDelete = new NetworkAction();
+        oldDelete.setName("FRONTEND_DELETE_ACTION");
+        oldDelete.setWorkers(List.of("frontendDeleteWorker"));
+        var earlierActions = networkActionManager.getActions().stream()
+                .map(action -> action.getName().equals(oldDelete.getName()) ? oldDelete : action).toList();
+        workers.reconcile("legacy", earlierActions, "old-installation");
+        var oldSettings = (ObjectNode) workers.configuration("legacy", "frontendDeleteWorker");
+        try (var publisher = solrClient(); var previous = createCollection("previous")) {
+            workers.replace("legacy", "frontendDeleteWorker", oldSettings.deepCopy().put("solrUrl", previous.getBaseURL()), "test");
+            networkActionManager.refreshActionCatalog("upgrade");
+            assertTrue(workers.isAvailable("legacy", "frontendDeleteWorker"));
+            addControlDocument(publisher, acronym);
+            addControlDocument(previous, acronym);
+            networkActionManager.executeAction("FRONTEND_DELETE_ACTION", false, network);
+            var query = new SolrQuery("network_acronym_str:" + acronym);
+            await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
+                    assertEquals(0L, previous.query(query).getResults().getNumFound()));
+            assertEquals(1L, publisher.query(query).getResults().getNumFound());
+
+            workers.replace("legacy", "frontendDeleteWorker", oldSettings, "test");
+            networkActionManager.refreshActionCatalog("aligned");
+            assertFalse(workers.isAvailable("legacy", "frontendDeleteWorker"));
+            // A later publisher change must never revive the archived destination.
+            workers.replace("legacy", "frontendIndexer", original.deepCopy().put("solrUrl", previous.getBaseURL()), "test");
+            networkActionManager.refreshActionCatalog("refresh");
+            assertFalse(workers.isAvailable("legacy", "frontendDeleteWorker"));
+        } finally {
+            workers.replace("legacy", "frontendIndexer", original, "test");
+            if (workers.isAvailable("legacy", "frontendDeleteWorker")) {
+                workers.replace("legacy", "frontendDeleteWorker", oldSettings, "test");
+                networkActionManager.refreshActionCatalog("cleanup");
+            }
+        }
+    }
+
+    private static void addControlDocument(HttpSolrClient client, String acronym) throws Exception {
+        var document = new SolrInputDocument();
+        document.addField("id", acronym);
+        document.addField("network_acronym_str", acronym);
+        client.add(document);
+        client.commit();
     }
 
     @Test
