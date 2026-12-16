@@ -37,6 +37,19 @@ import org.apache.solr.common.SolrInputDocument;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Order;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.TestMethodOrder;
+import org.lareferencia.backend.api.v5.ApiV5IndexingProfileController;
+import org.lareferencia.backend.api.v5.ApiV5ExceptionHandler;
+import org.lareferencia.core.task.NetworkActionConfigurationService;
+import org.springframework.security.test.context.support.WithMockUser;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import org.lareferencia.backend.app.MainApp;
 import org.lareferencia.backend.api.v5.ApiV5NetworkSummaryService;
 import org.lareferencia.core.domain.Network;
@@ -76,6 +89,8 @@ import org.xml.sax.InputSource;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+@TestPropertySource(properties = "spring.jpa.hibernate.ddl-auto=update")
 @SpringBootTest(classes = { MainApp.class,
         SemanticIndexerPipelineIntegrationTest.TestConfig.class }, properties = {
                 "spring.main.allow-bean-definition-overriding=true"
@@ -310,16 +325,7 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
         assertFalse(context.containsBean("thesisDeleteWorker"));
         var original = (ObjectNode) workers.configuration("legacy", "thesisIndexer");
         var frontend = (ObjectNode) workers.configuration("legacy", "frontendIndexer");
-        var transformer = metadataTransformerService.getMDTransformer(network.getMetadataStoreSchema(), "vufind5");
-        // Only the crosswalk is stubbed. Keep the actual fingerprint used for incremental removals.
-        var id = new AtomicReference<String>();
-        doAnswer(call -> {
-            id.set(call.getArgument(1));
-            return null;
-        }).when(transformer).setParameter(eq("fingerprint"), anyString());
-        when(transformer.transformToString(any())).thenAnswer(call -> "<doc><field name='id'>" + id.get()
-                + "</field><field name='network_acronym_str'>" + network.getAcronym() + "</field></doc>");
-
+        useFingerprintTransformer(network);
         try (var main = solrClient(); var thesis = createCollection("thesis")) {
             var profile = original.deepCopy().put("solrUrl", thesis.getBaseURL());
             assertThrows(ApplicationActionPolicyException.class, () -> workers.replace("legacy", "thesisIndexer",
@@ -366,6 +372,133 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
                 actionCatalog.replace("legacy", action, false, actionCatalog.require("legacy", action).getConfiguration(), "test");
             }
         }
+    }
+
+    private void useFingerprintTransformer(Network network) throws Exception {
+        var transformer = metadataTransformerService.getMDTransformer(network.getMetadataStoreSchema(), "vufind5");
+        // Only the crosswalk is stubbed. Keep the actual fingerprint used for incremental removals.
+        var id = new AtomicReference<String>();
+        doAnswer(call -> {
+            id.set(call.getArgument(1));
+            return null;
+        }).when(transformer).setParameter(eq("fingerprint"), anyString());
+        when(transformer.transformToString(any())).thenAnswer(call -> "<doc><field name='id'>" + id.get()
+                + "</field><field name='network_acronym_str'>" + network.getAcronym() + "</field></doc>");
+    }
+
+    @Autowired private ApiV5IndexingProfileController profileController;
+    @Autowired private NetworkActionConfigurationService policies;
+    private static Long publishedSnapshotId;
+    private static ApplicationContext firstContext;
+    private static Map<String, Long> mainVersions;
+    private static Map<String, Long> thesisVersions;
+
+    @Test
+    @WithMockUser(roles = "READER")
+    void readerCannotManageProfiles() {
+        assertThrows(org.springframework.security.access.AccessDeniedException.class, profileController::list);
+    }
+
+    // Run these two phases last. PostgreSQL, the metadata store and Solr outlive the Spring context.
+    @Test
+    @Order(Integer.MAX_VALUE - 1)
+    @DirtiesContext(methodMode = DirtiesContext.MethodMode.AFTER_METHOD)
+    @WithMockUser(roles = "ADMIN")
+    void createAndPublishIndependentCopy() throws Exception {
+        firstContext = context;
+        publishedSnapshotId = snapshot.getId();
+        var network = snapshot.getNetwork();
+        enableFrontendActions(network);
+        useFingerprintTransformer(network);
+        var mvc = MockMvcBuilders.standaloneSetup(profileController).setControllerAdvice(new ApiV5ExceptionHandler()).build();
+        var admin = SecurityContextHolder.getContext().getAuthentication();
+        String path = "/api/v5/indexing-profiles";
+        var thesisSettings = (ObjectNode) workers.configuration("legacy", "thesisIndexer");
+        try (var main = solrClient(); var thesis = createCollection("masters"); var articles = createCollection("articles")) {
+            thesisSettings.put("solrUrl", thesis.getBaseURL());
+            workers.replace("legacy", "thesisIndexer", thesisSettings, "test");
+            var draft = thesisSettings.objectNode().put("identifier", "articles").put("name", "Articles");
+            var settings = thesisSettings.deepCopy();
+            draft.set("configuration", settings);
+            mvc.perform(post(path).principal(admin).contentType("application/json").content(draft.toString()))
+                    .andExpect(status().isConflict());
+            settings.put("solrUrl", articles.getBaseURL()).put("filterExpression", "NOT campoMalEscrito");
+            mvc.perform(post(path).principal(admin).contentType("application/json").content(draft.toString()))
+                    .andExpect(status().isUnprocessableEntity());
+            assertFalse(workers.isAvailable("legacy", "articlesIndexer"));
+            settings.put("filterExpression", "dc.type.driver=='info:eu-repo/semantics/article'");
+            for (String reserved : List.of("frontend", "thesis", "semantic", "not-valid")) {
+                mvc.perform(post(path).principal(admin).contentType("application/json")
+                        .content(draft.deepCopy().put("identifier", reserved).toString())).andExpect(status().isConflict());
+            }
+            mvc.perform(post(path).principal(admin).contentType("application/json").content(draft.toString()))
+                    .andExpect(status().isCreated());
+            assertFalse(workers.require("legacy", "articlesIndexer").getDefinition()
+                    .at("/schema/properties/solrUrl").has("default"));
+            mvc.perform(get(path).principal(admin)).andExpect(status().isOk());
+            mvc.perform(post(path).principal(admin).contentType("application/json").content(draft.toString()))
+                    .andExpect(status().isConflict());
+            assertThrows(ApplicationActionPolicyException.class, () ->
+                    workers.replace("legacy", "articlesIndexer", thesisSettings, "test"));
+            networkActionManager.reconcileNetwork(network);
+            for (String action : List.of("ARTICLES_INDEXING_ACTION", "ARTICLES_DELETE_ACTION")) {
+                var row = actionCatalog.require("legacy", action);
+                assertFalse(row.isEnabled());
+                assertFalse(policies.require(network, "legacy", action).isScheduleEnabled());
+                actionCatalog.replace("legacy", action, true, row.getConfiguration(), "test");
+            }
+            policies.replace(network, "legacy", "ARTICLES_INDEXING_ACTION", true, true, draft.objectNode(), "test");
+            assertThrows(ApplicationActionPolicyException.class, () -> policies.replace(network, "legacy",
+                    "ARTICLES_DELETE_ACTION", true, true, draft.objectNode(), "test"));
+            mvc.perform(put(path + "/articlesIndexer").principal(admin).contentType("application/json")
+                    .content(draft.put("name", "Research articles").toString())).andExpect(status().isOk());
+            assertEquals(thesisSettings, workers.configuration("legacy", "thesisIndexer"));
+            var index = actionCatalog.require("legacy", "THESIS_INDEXING_ACTION");
+            actionCatalog.replace("legacy", index.getActionKey(), true, index.getConfiguration(), "test");
+            String master = publishType(snapshot, "semantic-fixture", "masterThesis", null);
+            String article = publishType(snapshot, "article", "article", null);
+            snapshot.setSize(2);
+            snapshot.setValidSize(2);
+            publishAndCheck(snapshot, "FRONTEND_INDEXING_ACTION", "frontendIndexerWorker", main, Set.of(master, article));
+            publishAndCheck(snapshot, "THESIS_INDEXING_ACTION", "thesisIndexerWorker", thesis, Set.of(master));
+            mainVersions = documentVersions(main, network);
+            thesisVersions = documentVersions(thesis, network);
+            publishAndCheck(snapshot, "ARTICLES_INDEXING_ACTION", "articlesIndexerWorker", articles, Set.of(article));
+            assertEquals(mainVersions, documentVersions(main, network));
+            assertEquals(thesisVersions, documentVersions(thesis, network));
+        }
+    }
+
+    @Test
+    @Order(Integer.MAX_VALUE)
+    void restartRestoresBothActionsAndUnindexesOnlyTheCopy() throws Exception {
+        org.junit.jupiter.api.Assertions.assertNotSame(firstContext, context);
+        NetworkSnapshot published = snapshotRepository.findById(publishedSnapshotId).orElseThrow();
+        Network network = networkRepository.findById(published.getNetwork().getId()).orElseThrow();
+        assertEquals("Research articles", workers.require("legacy", "articlesIndexer").getDefinition().at("/profile/name").asText());
+        assertTrue(policies.require(network, "legacy", "ARTICLES_INDEXING_ACTION").isScheduleEnabled());
+        assertTrue(summaries.indexers(List.of()).contains("articlesIndexerWorker"));
+        assertTrue(actionCatalog.require("legacy", "ARTICLES_DELETE_ACTION").isEnabled());
+        networkActionManager.refreshActionCatalog("test");
+        assertEquals(2, networkActionManager.getActions().stream().filter(a -> a.getName().startsWith("ARTICLES_")).count());
+        try (var main = solrClient(); var thesis = configuredCollection("thesisIndexer");
+                var articles = configuredCollection("articlesIndexer")) {
+            var articleIds = documentVersions(articles, network).keySet();
+            assertEquals(1, articleIds.size());
+            networkActionManager.executeAction("ARTICLES_DELETE_ACTION", false, network);
+            await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
+                assertTrue(documentVersions(articles, network).isEmpty());
+                assertEquals(SnapshotIndexStatus.UNKNOWN, indexing.workerStatus(publishedSnapshotId, "articlesIndexerWorker"));
+            });
+            useFingerprintTransformer(network);
+            publishAndCheck(published, "ARTICLES_INDEXING_ACTION", "articlesIndexerWorker", articles, articleIds);
+            assertEquals(mainVersions, documentVersions(main, network));
+            assertEquals(thesisVersions, documentVersions(thesis, network));
+        }
+    }
+
+    private HttpSolrClient configuredCollection(String key) {
+        return new HttpSolrClient.Builder(workers.configuration("legacy", key).get("solrUrl").asText()).build();
     }
 
     private String publishType(NetworkSnapshot target, String suffix, String type, String change) throws Exception {

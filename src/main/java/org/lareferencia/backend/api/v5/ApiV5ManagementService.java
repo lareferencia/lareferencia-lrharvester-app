@@ -600,7 +600,7 @@ public class ApiV5ManagementService {
                         org.lareferencia.core.domain.ApplicationAction::getExecutionOrder));
         List<ActionResponse> actionResponses = actions.getEnabledActions().stream().map(action -> new ActionResponse(action.getName(),
                 action.getDescription(), action.isIncremental(), action.getRunOnSchedule(), action.getAllwaysRunOnSchedule(),
-                orderedCatalog.get(action.getName()), action.getWorkers(), action.getProperties().stream().map(NetworkProperty::getName).toList())).toList();
+                orderedCatalog.get(action.getName()), action.getWorkers(), action.getProperties().stream().map(NetworkProperty::getName).toList(), action.getProfileAction())).toList();
         List<PropertyResponse> properties = actions.getProperties().stream().map(p -> new PropertyResponse(p.getName(), p.getDescription())).toList();
         String engine = actions.getEngineType();
         return new CapabilityResponse(engine, actionResponses, properties, metadataFormats.getSourceMetadataFormats(),

@@ -17,8 +17,8 @@ public class ApiV5WorkerConfigurationService {
     public ApiV5WorkerConfigurationService(ApplicationWorkerConfigurationService configurations, NetworkActionkManager manager) {
         this.configurations = configurations; this.manager = manager;
     }
-    @Transactional(readOnly = true) public List<WorkerConfigurationResponse> list() { return configurations.list(manager.getEngineType()).stream().map(this::response).toList(); }
+    @Transactional(readOnly = true) public List<WorkerConfigurationResponse> list() { return configurations.list(manager.getEngineType()).stream().map(ApiV5WorkerConfigurationService::response).toList(); }
     @Transactional(readOnly = true) public WorkerConfigurationResponse get(String key) { return response(configurations.require(manager.getEngineType(), key)); }
     public WorkerConfigurationResponse replace(String key, WorkerConfigurationRequest request, String username) { return response(configurations.replace(manager.getEngineType(), key, request.configuration(), username)); }
-    private WorkerConfigurationResponse response(ApplicationWorkerConfiguration row) { return new WorkerConfigurationResponse(row.getId(), row.getEngineType(), row.getWorkerKey(), row.isAvailable(), row.getDefinition(), row.getConfiguration(), row.getDefinition().path("schema"), row.getLastSeenAt(), row.getUpdatedAt(), row.getUpdatedBy()); }
+    static WorkerConfigurationResponse response(ApplicationWorkerConfiguration row) { return new WorkerConfigurationResponse(row.getId(), row.getEngineType(), row.getWorkerKey(), row.isAvailable(), row.getDefinition(), row.getConfiguration(), row.getDefinition().path("schema"), row.getLastSeenAt(), row.getUpdatedAt(), row.getUpdatedBy()); }
 }
