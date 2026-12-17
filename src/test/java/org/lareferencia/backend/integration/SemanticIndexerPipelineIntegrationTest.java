@@ -42,6 +42,7 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.lareferencia.backend.api.v5.ApiV5IndexingProfileController;
 import org.lareferencia.backend.api.v5.ApiV5ExceptionHandler;
+import org.lareferencia.backend.api.v5.ApiV5WorkerConfigurationController;
 import org.lareferencia.core.task.NetworkActionConfigurationService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.test.context.support.WithMockUser;
@@ -400,6 +401,7 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
     }
 
     @Autowired private JdbcTemplate jdbc;
+    @Autowired private ApiV5WorkerConfigurationController workerController;
     @Autowired private ApiV5IndexingProfileController profileController;
     @Autowired private NetworkActionConfigurationService policies;
     private static Long publishedSnapshotId;
@@ -411,6 +413,8 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
     @WithMockUser(roles = "READER")
     void readerCannotManageProfiles() {
         assertThrows(org.springframework.security.access.AccessDeniedException.class, profileController::list);
+        assertThrows(org.springframework.security.access.AccessDeniedException.class,
+                () -> workerController.deleteUnavailable("frontendDeleteWorker"));
     }
 
     // Run these two phases last. PostgreSQL, the metadata store and Solr outlive the Spring context.
@@ -424,7 +428,7 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
         var network = snapshot.getNetwork();
         enableFrontendActions(network);
         useFingerprintTransformer(network);
-        var mvc = MockMvcBuilders.standaloneSetup(profileController).setControllerAdvice(new ApiV5ExceptionHandler()).build();
+        var mvc = MockMvcBuilders.standaloneSetup(profileController, workerController).setControllerAdvice(new ApiV5ExceptionHandler()).build();
         var admin = SecurityContextHolder.getContext().getAuthentication();
         String path = "/api/v5/indexing-profiles";
         var thesisSettings = (ObjectNode) workers.configuration("legacy", "thesisIndexer");
@@ -488,6 +492,33 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
             mainVersions = documentVersions(main, network);
             thesisVersions = documentVersions(thesis, network);
             publishAndCheck(snapshot, "ARTICLES_INDEXING_ACTION", "articlesIndexerWorker", articles, Set.of(article));
+
+            // Simulate an archived RC6 worker even when running this test independently.
+            jdbc.update("""
+                    insert into application_worker_configuration
+                        (engine_type, worker_key, available, definition, configuration, created_at, updated_at)
+                    values ('legacy', 'frontendDeleteWorker', false, '{}', '{}', now(), now())
+                    on conflict (engine_type, worker_key) do nothing
+                    """);
+            var articleVersions = documentVersions(articles, network);
+            String workerPath = "/api/v5/worker-configurations/{key}";
+            mvc.perform(delete(workerPath, "frontendIndexer")).andExpect(status().isConflict());
+            // A temporarily missing profile must remain recoverable after a restart.
+            String availability = "update application_worker_configuration set available = ? "
+                    + "where engine_type = 'legacy' and worker_key = 'articlesIndexer'";
+            assertEquals(1, jdbc.update(availability, false));
+            try {
+                mvc.perform(delete(workerPath, "articlesIndexer")).andExpect(status().isConflict());
+            } finally {
+                jdbc.update(availability, true);
+            }
+            mvc.perform(delete(workerPath, "frontendDeleteWorker")).andExpect(status().isNoContent());
+            mvc.perform(delete(workerPath, "frontendDeleteWorker")).andExpect(status().isNotFound());
+            assertEquals(frontend, workers.configuration("legacy", "frontendIndexer"));
+            assertEquals(thesisSettings, workers.configuration("legacy", "thesisIndexer"));
+            assertEquals(settings, workers.configuration("legacy", "articlesIndexer"));
+            assertEquals(articleVersions, documentVersions(articles, network));
+
             // RC6 rejects unknown properties when reading a snapshot through Hibernate.
             assertEquals(3L, jdbc.queryForObject("""
                     select count(*) from networksnapshot s, jsonb_each(s.indexing_results->'results') r
@@ -509,6 +540,7 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
         assertTrue(summaries.indexers(List.of()).contains("articlesIndexerWorker"));
         assertTrue(actionCatalog.require("legacy", "ARTICLES_DELETE_ACTION").isEnabled());
         networkActionManager.refreshActionCatalog("test");
+        assertTrue(workers.list("legacy").stream().noneMatch(row -> row.getWorkerKey().equals("frontendDeleteWorker")));
         assertEquals(2, networkActionManager.getActions().stream().filter(a -> a.getName().startsWith("ARTICLES_")).count());
         try (var main = solrClient(); var thesis = configuredCollection("thesisIndexer");
                 var articles = configuredCollection("articlesIndexer")) {
