@@ -43,6 +43,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 import org.lareferencia.backend.api.v5.ApiV5IndexingProfileController;
 import org.lareferencia.backend.api.v5.ApiV5ExceptionHandler;
 import org.lareferencia.core.task.NetworkActionConfigurationService;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.annotation.DirtiesContext;
@@ -351,13 +352,25 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
             publishAndCheck(child, "THESIS_INDEXING_ACTION", "thesisIndexerWorker", thesis, Set.of(doctor));
             assertEquals(before, documentVersions(main, network));
 
-            // The new selection must include an unchanged record even with an empty delta.
+            // A filter edit does not turn an empty delta into a full publication.
+            var unchanged = documentVersions(thesis, network);
             workers.replace("legacy", "thesisIndexer", profile.deepCopy().put("filterExpression",
                     "dc.type.driver=='info:eu-repo/semantics/bachelorThesis'"), "test");
             var next = incrementalChild(child);
             publishAndCheck(next, "FRONTEND_INDEXING_ACTION", "frontendIndexerWorker", main, all);
             var republished = documentVersions(main, network);
-            publishAndCheck(next, "THESIS_INDEXING_ACTION", "thesisIndexerWorker", thesis, Set.of(bachelor));
+            publishAndCheck(next, "THESIS_INDEXING_ACTION", "thesisIndexerWorker", thesis, Set.of(doctor));
+            assertEquals(unchanged, documentVersions(thesis, network));
+
+            // Only the administrator's explicit full run re-evaluates unchanged records.
+            var incrementalRun = indexing.workerResult(next.getId(), "thesisIndexerWorker");
+            networkActionManager.executeAction("THESIS_INDEXING_ACTION", false, network);
+            await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
+                assertEquals(Set.of(bachelor), documentVersions(thesis, network).keySet());
+                var fullRun = indexing.workerResult(next.getId(), "thesisIndexerWorker");
+                assertTrue(fullRun.finishedAt().isAfter(incrementalRun.finishedAt()));
+                assertEquals(SnapshotIndexStatus.INDEXED, fullRun.status());
+            });
             assertEquals(republished, documentVersions(main, network));
             networkActionManager.executeAction("THESIS_DELETE_ACTION", false, network);
             await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
@@ -386,6 +399,7 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
                 + "</field><field name='network_acronym_str'>" + network.getAcronym() + "</field></doc>");
     }
 
+    @Autowired private JdbcTemplate jdbc;
     @Autowired private ApiV5IndexingProfileController profileController;
     @Autowired private NetworkActionConfigurationService policies;
     private static Long publishedSnapshotId;
@@ -418,7 +432,15 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
             thesisSettings.put("solrUrl", thesis.getBaseURL());
             workers.replace("legacy", "thesisIndexer", thesisSettings, "test");
             var draft = thesisSettings.objectNode().put("identifier", "articles").put("name", "Articles");
-            var settings = thesisSettings.deepCopy();
+            var frontend = (ObjectNode) workers.configuration("legacy", "frontendIndexer");
+            frontend.put("pageSize", 75);
+            var saved = workers.replace("legacy", "frontendIndexer", frontend, "test");
+            assertFalse(saved.getDefinition().at("/schema/properties").has("filterExpression"));
+            assertTrue(saved.getDefinition().at("/copyProperties").has("filterExpression"));
+            assertFalse(saved.getConfiguration().has("filterExpression"));
+            assertThrows(ApplicationActionPolicyException.class, () -> workers.replace("legacy", "frontendIndexer",
+                    frontend.deepCopy().put("filterExpression", ""), "test"));
+            var settings = frontend.deepCopy();
             draft.set("configuration", settings);
             mvc.perform(post(path).principal(admin).contentType("application/json").content(draft.toString()))
                     .andExpect(status().isConflict());
@@ -453,6 +475,8 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
             mvc.perform(put(path + "/articlesIndexer").principal(admin).contentType("application/json")
                     .content(draft.put("name", "Research articles").toString())).andExpect(status().isOk());
             assertEquals(thesisSettings, workers.configuration("legacy", "thesisIndexer"));
+            assertEquals(frontend, workers.configuration("legacy", "frontendIndexer"));
+            assertEquals(settings, workers.configuration("legacy", "articlesIndexer"));
             var index = actionCatalog.require("legacy", "THESIS_INDEXING_ACTION");
             actionCatalog.replace("legacy", index.getActionKey(), true, index.getConfiguration(), "test");
             String master = publishType(snapshot, "semantic-fixture", "masterThesis", null);
@@ -464,6 +488,11 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
             mainVersions = documentVersions(main, network);
             thesisVersions = documentVersions(thesis, network);
             publishAndCheck(snapshot, "ARTICLES_INDEXING_ACTION", "articlesIndexerWorker", articles, Set.of(article));
+            // RC6 rejects unknown properties when reading a snapshot through Hibernate.
+            assertEquals(3L, jdbc.queryForObject("""
+                    select count(*) from networksnapshot s, jsonb_each(s.indexing_results->'results') r
+                    where s.id = ? and (r.value - array['status','actionName','finishedAt','error']) = '{}'::jsonb
+                    """, Long.class, snapshot.getId()));
             assertEquals(mainVersions, documentVersions(main, network));
             assertEquals(thesisVersions, documentVersions(thesis, network));
         }
