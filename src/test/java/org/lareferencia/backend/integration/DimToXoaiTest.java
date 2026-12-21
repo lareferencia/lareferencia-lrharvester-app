@@ -7,8 +7,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.lareferencia.core.metadata.OAIRecordMetadata;
 import org.lareferencia.core.metadata.XsltMDFormatTransformer;
+import org.lareferencia.core.worker.validation.validator.FieldExpressionEvaluator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DimToXoaiTest {
     private static final String ID = "oai:example.org:6000";
@@ -123,6 +125,17 @@ class DimToXoaiTest {
 
         assertEquals(List.of("Ana", "Luis", "Juan", "Ana"), record.getFieldOcurrences("dc.contributor.author.*"));
         assertEquals(List.of("Ana", "Luis", "Ana"), record.getFieldOcurrences("dc.contributor.author.none"));
-        assertEquals(List.of(), record.getFieldOcurrences("dc.contributor.author"));
+        assertEquals(List.of("Ana", "Luis", "Juan", "Ana"), record.getFieldOcurrences("dc.contributor.author"));
+        assertEquals(List.of(), record.getFieldOcurrences("dc.contributor.author:value"));
+    }
+
+    @Test
+    void thesisFilterMatchesTheLanguageLevelProducedByDim() throws Exception {
+        var record = convert("""
+                <dim:field mdschema="dc" element="type" qualifier="driver">info:eu-repo/semantics/doctoralThesis</dim:field>
+                """);
+        assertEquals(List.of(), record.getFieldOcurrences("dc.type.driver:value"));
+        assertTrue(FieldExpressionEvaluator.compileFilter("dc.type.driver=='info:eu-repo/semantics/doctoralThesis'")
+                .test(record));
     }
 }

@@ -222,6 +222,20 @@ class ApiV5DarkL1WorkflowTest {
         assertEquals(Map.of("title", "Sólo un título"), result);
     }
 
+    @Test void packagedRulesPreferDirectTitleAndExcludeAccessionDateAndVersion() throws Exception {
+        var result = transformXml("""
+                <metadata><element name="dc">
+                  <element name="title">
+                    <element name="alternative"><field name="value">Alternative</field></element>
+                    <field name="value">Atlas</field>
+                  </element>
+                  <element name="date"><element name="accessioned"><field name="value">2024</field></element></element>
+                  <element name="type"><element name="version"><field name="value">article</field></element></element>
+                </element></metadata>
+                """);
+        assertEquals(Map.of("title", "Atlas"), result);
+    }
+
     @Test void packagedRulesPrepareDeclaredAuthorsPublicationYearTypeAndRights() throws Exception {
         var result = transformXml("""
                 <metadata><element name="dc">
