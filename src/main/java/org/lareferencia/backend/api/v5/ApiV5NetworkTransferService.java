@@ -176,6 +176,7 @@ public class ApiV5NetworkTransferService {
         }
         try {
             ApplicationAction application = actionCatalog.require(actionManager.getEngineType(), action.actionKey());
+            NetworkActionConfigurationService.validateSchedule(application, action.scheduleEnabled());
             ObjectNode effective = application.getConfiguration() != null && application.getConfiguration().isObject()
                     ? (ObjectNode) application.getConfiguration().deepCopy() : json.createObjectNode();
             merge(effective, action.configuration()); actionCatalog.validateConfiguration(application.getDefinition().path("schema"), effective);
@@ -273,7 +274,13 @@ public class ApiV5NetworkTransferService {
     private Long validatorId(String name) { if (blank(name)) return null; List<Validator> found = validators.findAll().stream().filter(item -> name.equals(item.getName())).toList(); if (found.size() != 1) throw new IllegalArgumentException(found.isEmpty() ? "validator not found: " + name : "validator reference is ambiguous: " + name); return found.get(0).getId(); }
     private Long transformerId(String name) { if (blank(name)) return null; List<Transformer> found = transformers.findAll().stream().filter(item -> name.equals(item.getName())).toList(); if (found.size() != 1) throw new IllegalArgumentException(found.isEmpty() ? "transformer not found: " + name : "transformer reference is ambiguous: " + name); return found.get(0).getId(); }
 
-    private List<ActionRow> actions(Network network) { return actionConfigurations.list(network).stream().sorted(Comparator.comparing(row -> row.getApplicationAction().getActionKey())).map(row -> new ActionRow(row.getApplicationAction().getActionKey(), row.isEnabled(), row.isScheduleEnabled(), row.getConfiguration())).toList(); }
+    private List<ActionRow> actions(Network network) {
+        return actionConfigurations.list(network).stream()
+                .sorted(Comparator.comparing(row -> row.getApplicationAction().getActionKey()))
+                .map(row -> new ActionRow(row.getApplicationAction().getActionKey(), row.isEnabled(),
+                        actionConfigurations.effectiveScheduleEnabled(row), row.getConfiguration()))
+                .toList();
+    }
     private String profileType(Network network) { Object clazz = defaultMap(network.getAttributes()).get("@class"); if (!(clazz instanceof String className)) return ""; return profiles.list().stream().filter(profile -> className.equals(profile.className())).map(profile -> profile.typeId()).findFirst().orElse(""); }
     private String validatorName(Validator value) { return value == null ? "" : value.getName(); }
     private String transformerName(Transformer value) { return value == null ? "" : value.getName(); }

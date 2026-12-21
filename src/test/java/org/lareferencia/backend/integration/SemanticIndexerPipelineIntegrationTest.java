@@ -41,6 +41,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.lareferencia.backend.api.v5.ApiV5IndexingProfileController;
+import org.lareferencia.backend.api.v5.ApiV5NetworkActionService;
 import org.lareferencia.backend.api.v5.ApiV5ExceptionHandler;
 import org.lareferencia.backend.api.v5.ApiV5WorkerConfigurationController;
 import org.lareferencia.core.task.NetworkActionConfigurationService;
@@ -309,6 +310,37 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
                 workers.replace("legacy", "frontendDeleteWorker", oldSettings, "test");
                 networkActionManager.refreshActionCatalog("cleanup");
             }
+        }
+    }
+
+    @Test
+    void removalsRejectSchedulesAndIgnoreOldFlagsWithoutChangingStoredPolicies(
+            @Autowired ApiV5NetworkActionService actions) {
+        var network = snapshot.getNetwork();
+        var descriptors = networkActionManager.getActions().stream()
+                .collect(Collectors.toMap(NetworkAction::getName, action -> action));
+        for (String key : List.of("FRONTEND_DELETE_ACTION", "THESIS_DELETE_ACTION", "XOAI_DELETE_ACTION",
+                "SEMANTIC_DELETE_ACTION", "SEMANTIC_DB_DELETE_ACTION", "NETWORK_DELETE_ACTION")) {
+            var definition = actionCatalog.require("legacy", key).getDefinition();
+            assertTrue(definition.path("manualOnly").asBoolean(), key);
+            assertFalse(definition.path("schedulable").asBoolean(), key);
+            var row = policies.require(network, "legacy", key);
+            var error = assertThrows(ApplicationActionPolicyException.class, () ->
+                    policies.replace(network, "legacy", key, true, true, row.getConfiguration(), "test"));
+            assertEquals("ACTION_MANUAL_ONLY", error.getCode());
+
+            // Simulate an existing installation with a schedule saved before the guard.
+            jdbc.update("update network_action set schedule_enabled = true where id = ?", row.getId());
+            assertFalse(policies.canSchedule(network, "legacy", descriptors.get(key)), key);
+            assertTrue(policies.canExecute(network, "legacy", key), key);
+            assertFalse(actions.get(network.getId(), key).scheduleEnabled(), key);
+            assertTrue(policies.require(network, "legacy", key).isScheduleEnabled(), key);
+        }
+
+        for (String key : List.of("FRONTEND_INDEXING_ACTION", "NETWORK_CLEAN_ACTION")) {
+            var settings = policies.require(network, "legacy", key).getConfiguration();
+            policies.replace(network, "legacy", key, true, true, settings, "test");
+            assertTrue(policies.canSchedule(network, "legacy", descriptors.get(key)), key);
         }
     }
 
