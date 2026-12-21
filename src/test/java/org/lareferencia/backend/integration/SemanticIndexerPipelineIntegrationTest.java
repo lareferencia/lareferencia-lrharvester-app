@@ -90,6 +90,7 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.xml.sax.InputSource;
 
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -366,7 +367,9 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
                     profile.deepCopy().put("solrUrl", main.getBaseURL() + "/"), "test"));
             assertThrows(RuleConfigurationException.class, () -> workers.replace("legacy", "thesisIndexer",
                     profile.deepCopy().put("filterExpression", "NOT campoMalEscrito"), "test"));
-            workers.replace("legacy", "thesisIndexer", profile, "test");
+            workers.replace("legacy", "thesisIndexer", profile.objectNode().put("solrUrl", thesis.getBaseURL()), "test");
+            assertEquals(profile, workers.configuration("legacy", "thesisIndexer"));
+            assertEquals(3, profile.path("serialLaneId").asInt());
             assertThrows(ApplicationActionPolicyException.class, () -> workers.replace("legacy", "frontendIndexer",
                     frontend.deepCopy().put("solrUrl", thesis.getBaseURL()), "test"));
             String master = publishType(snapshot, "semantic-fixture", "masterThesis", null);
@@ -405,6 +408,10 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
                 assertEquals(SnapshotIndexStatus.INDEXED, fullRun.status());
             });
             assertEquals(republished, documentVersions(main, network));
+            assertMissingThesisFilterBlocksPublication(network);
+            assertEquals(Set.of(bachelor), documentVersions(thesis, network).keySet());
+
+            // Withdrawal does not publish records and must remain available during review.
             networkActionManager.executeAction("THESIS_DELETE_ACTION", false, network);
             await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
                 assertTrue(documentVersions(thesis, network).isEmpty());
@@ -412,12 +419,40 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
             });
             assertEquals(republished, documentVersions(main, network));
             assertEquals(SnapshotIndexStatus.INDEXED, indexing.workerStatus(next.getId(), "frontendIndexerWorker"));
+
+            workers.replace("legacy", "thesisIndexer", profile.objectNode().put("filterExpression", ""), "test");
+            networkActionManager.executeAction("THESIS_INDEXING_ACTION", false, network);
+            await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
+                    assertEquals(all, documentVersions(thesis, network).keySet()));
         } finally {
             workers.replace("legacy", "thesisIndexer", original, "test");
             for (String action : List.of("THESIS_INDEXING_ACTION", "THESIS_DELETE_ACTION")) {
                 actionCatalog.replace("legacy", action, false, actionCatalog.require("legacy", action).getConfiguration(), "test");
             }
         }
+    }
+
+    private void assertMissingThesisFilterBlocksPublication(Network network) {
+        // Simulate a partial save from an earlier build. An unrelated edit must not repair it.
+        assertEquals(1, jdbc.update("""
+                update application_worker_configuration set configuration = configuration - 'filterExpression'
+                where engine_type = 'legacy' and worker_key = 'thesisIndexer'
+                """));
+        workers.replace("legacy", "thesisIndexer", JsonNodeFactory.instance.objectNode().put("pageSize", 75), "test");
+        assertFalse(workers.configuration("legacy", "thesisIndexer").has("filterExpression"));
+        // Exercise a two-index plan without provisioning harvesting or validation workers.
+        var planActions = Set.of("FRONTEND_INDEXING_ACTION", "THESIS_INDEXING_ACTION");
+        for (var action : networkActionManager.getActions()) {
+            boolean included = planActions.contains(action.getName());
+            if (included || policies.canSchedule(network, "legacy", action)) {
+                policies.replace(network, "legacy", action.getName(), true, included, JsonNodeFactory.instance.objectNode(), "test");
+            }
+        }
+        var blocked = assertThrows(ApplicationActionPolicyException.class,
+                () -> networkActionManager.executeAction("THESIS_INDEXING_ACTION", false, network));
+        assertEquals("THESIS_FILTER_REQUIRED", blocked.getCode());
+        var plan = assertThrows(ApplicationActionPolicyException.class, () -> networkActionManager.executeActions(network));
+        assertEquals("THESIS_FILTER_REQUIRED", plan.getCode());
     }
 
     private void useFingerprintTransformer(Network network) throws Exception {
@@ -476,15 +511,17 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
             assertFalse(saved.getConfiguration().has("filterExpression"));
             assertThrows(ApplicationActionPolicyException.class, () -> workers.replace("legacy", "frontendIndexer",
                     frontend.deepCopy().put("filterExpression", ""), "test"));
-            var settings = frontend.deepCopy();
-            draft.set("configuration", settings);
+            var request = draft.putObject("configuration");
             mvc.perform(post(path).principal(admin).contentType("application/json").content(draft.toString()))
                     .andExpect(status().isConflict());
-            settings.put("solrUrl", articles.getBaseURL()).put("filterExpression", "NOT campoMalEscrito");
+            request.put("solrUrl", frontend.path("solrUrl").asText());
+            mvc.perform(post(path).principal(admin).contentType("application/json").content(draft.toString()))
+                    .andExpect(status().isConflict());
+            request.put("solrUrl", articles.getBaseURL()).put("filterExpression", "NOT campoMalEscrito");
             mvc.perform(post(path).principal(admin).contentType("application/json").content(draft.toString()))
                     .andExpect(status().isUnprocessableEntity());
             assertFalse(workers.isAvailable("legacy", "articlesIndexer"));
-            settings.put("filterExpression", "dc.type.driver=='info:eu-repo/semantics/article'");
+            request.remove("filterExpression");
             for (String reserved : List.of("frontend", "thesis", "semantic", "not-valid")) {
                 mvc.perform(post(path).principal(admin).contentType("application/json")
                         .content(draft.deepCopy().put("identifier", reserved).toString())).andExpect(status().isConflict());
@@ -493,6 +530,21 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
                     .andExpect(status().isCreated());
             assertFalse(workers.require("legacy", "articlesIndexer").getDefinition()
                     .at("/schema/properties/solrUrl").has("default"));
+            var settings = (ObjectNode) workers.configuration("legacy", "articlesIndexer");
+            assertEquals("", settings.required("filterExpression").textValue());
+            assertTrue(settings.required("indexNetworkAttributes").asBoolean());
+            assertEquals(articles.getBaseURL(), settings.required("solrUrl").textValue());
+            String workerPath = "/api/v5/worker-configurations/{key}";
+            var patch = draft.objectNode();
+            var changes = patch.putObject("configuration").putNull("filterExpression");
+            mvc.perform(put(workerPath, "articlesIndexer").principal(admin).contentType("application/json")
+                    .content(patch.toString())).andExpect(status().isUnprocessableEntity());
+            assertEquals(settings, workers.configuration("legacy", "articlesIndexer"));
+            changes.put("filterExpression", "dc.type.driver=='info:eu-repo/semantics/article'").put("serialLaneId", 7);
+            mvc.perform(put(workerPath, "articlesIndexer").principal(admin).contentType("application/json")
+                    .content(patch.toString())).andExpect(status().isOk());
+            settings.setAll(changes);
+            assertEquals(settings, workers.configuration("legacy", "articlesIndexer"));
             mvc.perform(get(path).principal(admin)).andExpect(status().isOk());
             mvc.perform(post(path).principal(admin).contentType("application/json").content(draft.toString()))
                     .andExpect(status().isConflict());
@@ -508,6 +560,8 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
             policies.replace(network, "legacy", "ARTICLES_INDEXING_ACTION", true, true, draft.objectNode(), "test");
             assertThrows(ApplicationActionPolicyException.class, () -> policies.replace(network, "legacy",
                     "ARTICLES_DELETE_ACTION", true, true, draft.objectNode(), "test"));
+            draft.putObject("configuration").put("pageSize", 75);
+            settings.put("pageSize", 75);
             mvc.perform(put(path + "/articlesIndexer").principal(admin).contentType("application/json")
                     .content(draft.put("name", "Research articles").toString())).andExpect(status().isOk());
             assertEquals(thesisSettings, workers.configuration("legacy", "thesisIndexer"));
@@ -533,7 +587,6 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
                     on conflict (engine_type, worker_key) do nothing
                     """);
             var articleVersions = documentVersions(articles, network);
-            String workerPath = "/api/v5/worker-configurations/{key}";
             mvc.perform(delete(workerPath, "frontendIndexer")).andExpect(status().isConflict());
             // A temporarily missing profile must remain recoverable after a restart.
             String availability = "update application_worker_configuration set available = ? "
