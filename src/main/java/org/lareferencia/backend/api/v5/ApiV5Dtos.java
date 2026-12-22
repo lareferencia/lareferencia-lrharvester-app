@@ -224,10 +224,6 @@ public final class ApiV5Dtos {
     public record UserRolesRequest(@jakarta.validation.constraints.NotEmpty List<String> roles) {}
     public record PasswordRequest(@jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(min = 8, max = 200) String password) {}
 
-    public record AttributeProfileResponse(String typeId, String name, String className, String version,
-            JsonNode schema, JsonNode uiSchema) {
-    }
-
     public record NetworkSummaryQuery(@Size(max = 200) String q, String acronym, String name,
             String institutionName, Boolean published, String snapshotStatus, String indexStatus) {
     }

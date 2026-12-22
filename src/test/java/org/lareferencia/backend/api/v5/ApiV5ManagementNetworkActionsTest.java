@@ -6,13 +6,18 @@ import static org.mockito.Mockito.*;
 
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.lareferencia.core.domain.Network;
 import org.lareferencia.core.metadata.ISnapshotStore;
 import org.lareferencia.core.metadata.SnapshotMetadata;
 import org.lareferencia.core.metadata.MetadataOrphanAnalysisService;
 import org.lareferencia.core.repository.jpa.NetworkRepository;
 import org.lareferencia.core.task.NetworkActionkManager;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionTemplate;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 class ApiV5ManagementNetworkActionsTest {
@@ -46,10 +51,18 @@ class ApiV5ManagementNetworkActionsTest {
         verifyNoMoreInteractions(orphans);
     }
 
-    @Test
-    void creatingNetworkReconcilesItsPerNetworkActionConfiguration() {
+    @ParameterizedTest
+    @CsvSource({
+            "legacy, 0 0 3 * * *, true",
+            "legacy, , false",
+            "legacy, '   ', false",
+            "flowable, 0 0 3 * * *, false"
+    })
+    void creationReconcilesEverySourceAndSchedulesOnlyLegacySourcesWithACronAfterCommit(
+            String engine, String cron, boolean shouldSchedule) {
         NetworkRepository networks = mock(NetworkRepository.class);
         NetworkActionkManager actions = mock(NetworkActionkManager.class);
+        when(actions.getEngineType()).thenReturn(engine);
         ApiV5AttributeProfileService profiles = mock(ApiV5AttributeProfileService.class);
         when(networks.save(any(Network.class))).thenAnswer(invocation -> {
             Network saved = invocation.getArgument(0);
@@ -59,13 +72,20 @@ class ApiV5ManagementNetworkActionsTest {
         ApiV5ManagementService service = new ApiV5ManagementService(networks, null, null, null, null, null,
                 actions, null, null, null, new ObjectMapper(), null, profiles, null, null);
 
-        var created = service.createNetwork(new ApiV5Dtos.NetworkRequest("PY", "Paraguay", "Institution",
+        var request = new ApiV5Dtos.NetworkRequest("PY", "Paraguay", "Institution",
                 "INST", true, "https://example.org/oai", "xoai", "xoai", List.of(), null, null,
-                null, null, null, null, null, List.of(), null));
+                cron, null, null, null, null, List.of(), null);
+        var tx = new TransactionTemplate(new DataSourceTransactionManager(
+                new DriverManagerDataSource("jdbc:h2:mem:source_creation", "sa", "")));
+        tx.executeWithoutResult(status -> {
+            assertEquals(26L, service.createNetwork(request).id());
+            verify(actions, never()).rescheduleNetwork(any());
+        });
 
-        assertEquals(26L, created.id());
         var saved = org.mockito.ArgumentCaptor.forClass(Network.class);
         verify(networks).save(saved.capture());
         verify(actions).reconcileNetwork(saved.getValue());
+        verify(actions, times(shouldSchedule ? 1 : 0)).rescheduleNetwork(saved.getValue());
+        if (shouldSchedule) assertEquals(cron, saved.getValue().getScheduleCronExpression());
     }
 }

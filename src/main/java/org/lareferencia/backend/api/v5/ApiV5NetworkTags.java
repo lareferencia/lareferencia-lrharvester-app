@@ -1,26 +1,20 @@
 package org.lareferencia.backend.api.v5;
 
 import java.util.List;
-import java.util.LinkedHashSet;
-import java.util.Locale;
+import org.lareferencia.core.transfer.NetworkTags;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
 
 final class ApiV5NetworkTags {
     private ApiV5NetworkTags() {}
     static List<String> normalize(List<String> values) {
-        if (values == null) return List.of();
-        if (values.size() > 50) throw invalid("At most 50 tags are allowed");
-        LinkedHashSet<String> result = new LinkedHashSet<>();
-        for (String value : values) {
-            if (value == null) throw invalid("Tags must be strings");
-            String tag = java.text.Normalizer.normalize(value.trim(), java.text.Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
-            if (tag.isEmpty() || tag.length() > 100 || tag.chars().anyMatch(Character::isISOControl))
-                throw invalid("Tags must contain 1 to 100 characters without control characters");
-            result.add(tag);
+        try {
+            return NetworkTags.normalize(values);
+        } catch (IllegalArgumentException error) {
+            throw invalid(error.getMessage());
         }
-        return List.copyOf(result);
     }
+
     static void filter(StringBuilder where, Map<String, Object> parameters, List<String> values, String mode) {
         if (mode != null && !mode.equals("all") && !mode.equals("any")) throw invalid("tagMode must be all or any");
         List<String> tags = normalize(values);

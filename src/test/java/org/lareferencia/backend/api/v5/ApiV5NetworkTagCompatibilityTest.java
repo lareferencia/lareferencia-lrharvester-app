@@ -11,7 +11,7 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import static org.lareferencia.backend.api.v5.ApiV5Dtos.*;
-import static org.lareferencia.backend.api.v5.ApiV5NetworkTransferDtos.*;
+import static org.lareferencia.core.transfer.NetworkTransferDtos.*;
 
 class ApiV5NetworkTagCompatibilityTest {
     @Test void jsonClientsCanOmitTags() throws Exception {
@@ -50,26 +50,25 @@ class ApiV5NetworkTagCompatibilityTest {
         network.setResourceLinkXpaths(Map.of("xoai", "//url"));
         when(repository.findAll()).thenReturn(List.of(network));
         var management = mock(ApiV5ManagementService.class);
-        when(management.replaceNetwork(any(), any())).thenReturn(response());
+        when(repository.save(network)).thenReturn(network);
         var service = new ApiV5NetworkTransferService(repository, mock(org.lareferencia.core.repository.jpa.ValidatorRepository.class),
                 mock(org.lareferencia.core.repository.jpa.TransformerRepository.class), management,
                 mock(ApiV5AttributeProfileService.class), mock(org.lareferencia.core.task.NetworkActionConfigurationService.class),
                 mock(org.lareferencia.core.task.ApplicationActionCatalogService.class), mock(NetworkActionkManager.class), new ObjectMapper());
         service.importXlsx(file(null), ImportMode.UPSERT, "admin");
-        verify(management).replaceNetwork(any(), argThat(request -> request.tags() == null && request.resourceLinkXpaths() == null));
-        clearInvocations(management);
-        service.importXlsx(file("[]"), ImportMode.UPSERT, "admin");
-        verify(management).replaceNetwork(any(), argThat(request -> request.tags().isEmpty()));
-        clearInvocations(management);
+        verify(management).ensureNotActive(network);
+        assertEquals(Set.of("piloto"), network.getTags());
+        assertEquals(Map.of("xoai", "//url"), network.getResourceLinkXpaths());
         byte[] bytes = service.exportXlsx();
-        service.importXlsx(new MockMultipartFile("file", "sources.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", bytes), ImportMode.UPSERT, "admin");
-        verify(management).replaceNetwork(any(), argThat(request -> request.tags().equals(List.of("piloto")) && request.resourceLinkXpaths().equals(Map.of("xoai", "//url"))));
+        service.importXlsx(file("[]"), ImportMode.UPSERT, "admin");
+        assertTrue(network.getTags().isEmpty());
+        network.setResourceLinkXpaths(Map.of());
+        service.importXlsx(new MockMultipartFile("file", "sources.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", bytes), ImportMode.UPSERT, "admin");
+        assertEquals(Set.of("piloto"), network.getTags());
+        assertEquals(Map.of("xoai", "//url"), network.getResourceLinkXpaths());
         assertEquals(1, service.validate(file("invalid"), ImportMode.UPSERT).invalidRows());
         assertEquals(1, service.validate(file("[123]"), ImportMode.UPSERT).invalidRows());
-    }
-    NetworkResponse response() {
-        return new NetworkResponse(1L, false, "TEST", "Test", "Institution", null, "https://example.org/oai",
-            "oai_dc", "xoai", List.of(), Map.of(), Map.of(), null, null, null, null, null, List.of("piloto"), Map.of());
     }
     MockMultipartFile file(String tags) throws Exception {
         try (var book = new XSSFWorkbook(); var out = new java.io.ByteArrayOutputStream()) {

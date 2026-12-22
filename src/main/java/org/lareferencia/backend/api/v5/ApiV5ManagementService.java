@@ -177,7 +177,7 @@ public class ApiV5ManagementService {
         Network network = new Network();
         apply(network, request);
         Network saved = networks.save(network);
-        actions.reconcileNetwork(saved);
+        afterSourceCreated(saved);
         return networkResponse(saved);
     }
 
@@ -192,15 +192,26 @@ public class ApiV5ManagementService {
         boolean reschedule = !java.util.Objects.equals(network.getScheduleCronExpression(), request.scheduleCronExpression());
         apply(network, request);
         Network saved = networks.save(network);
-        if (reschedule) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    actions.rescheduleNetwork(saved);
-                }
-            });
-        }
+        if (reschedule) rescheduleAfterCommit(saved);
         return networkResponse(saved);
+    }
+
+    void afterSourceCreated(Network saved) {
+        actions.reconcileNetwork(saved);
+        if (saved.getScheduleCronExpression() != null && "legacy".equals(actions.getEngineType())) {
+            rescheduleAfterCommit(saved);
+        }
+    }
+
+    // An XLSX import saves action policies after the source. Wait for the entire transaction
+    // so the scheduler sees the final settings and a rollback leaves no scheduled tasks.
+    void rescheduleAfterCommit(Network network) {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                actions.rescheduleNetwork(network);
+            }
+        });
     }
 
     @Transactional
@@ -957,7 +968,7 @@ public class ApiV5ManagementService {
     private NetworkSnapshot requireSnapshot(Long id) { return snapshots.findById(id).orElseThrow(() -> notFound("SNAPSHOT_NOT_FOUND", "Snapshot " + id + " was not found")); }
     private Validator optionalValidator(Long id) { return id == null ? null : requireValidator(id); }
     private Transformer optionalTransformer(Long id) { return id == null ? null : requireTransformer(id); }
-    private void ensureNotActive(Network network) { String context = NetworkRunningContext.buildID(network); if (!actions.getRunningTasksByRunningContextID(context).isEmpty() || !actions.getQueuedTasksByRunningContextID(context).isEmpty()) throw conflict("NETWORK_ACTIVE", "Network has active or queued tasks"); }
+    void ensureNotActive(Network network) { String context = NetworkRunningContext.buildID(network); if (!actions.getRunningTasksByRunningContextID(context).isEmpty() || !actions.getQueuedTasksByRunningContextID(context).isEmpty()) throw conflict("NETWORK_ACTIVE", "Network has active or queued tasks"); }
     private static boolean same(Object left, Object right) { return left != null && right != null && java.util.Objects.equals(id(left), id(right)); }
     private static Long id(Object entity) { if (entity instanceof Validator v) return v.getId(); if (entity instanceof Transformer t) return t.getId(); return null; }
     private static ApiV5Exception notFound(String code, String message) { return new ApiV5Exception(HttpStatus.NOT_FOUND, code, message); }
