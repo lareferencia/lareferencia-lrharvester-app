@@ -53,7 +53,7 @@
                 select="doc:metadata/doc:element[@name='bundles']/doc:element[@name='bundle']" mode="dc"/>
             <!-- dc:language -->
             <xsl:apply-templates
-                select="doc:metadata/doc:element[@name='dc']/doc:element[@name='language']/doc:element"
+                select="doc:metadata/doc:element[@name='dc']/doc:element[@name='language']/(doc:field[@name='value'] | doc:element)"
                 mode="dc"/>
             <!-- dc:publisher -->
             <xsl:apply-templates
@@ -123,7 +123,7 @@
             <!-- oaire:resourceType -->
             <xsl:apply-templates
                 select="doc:metadata/doc:element[@name='dc']/doc:element[@name='type']
-                    [doc:element/doc:field[@name='value'][normalize-space()] or doc:element[@name='coar']/doc:element/doc:field[@name='value'][normalize-space()]]" mode="oaire"/>
+                    [doc:field[@name='value'][normalize-space()] or doc:element/doc:field[@name='value'][normalize-space()] or doc:element[@name='coar']/doc:element/doc:field[@name='value'][normalize-space()]]" mode="oaire"/>
             <!-- oaire:fundingRefence -->
             <xsl:apply-templates
                 select="doc:metadata/doc:element[@name='dc']/doc:element[@name='relation']" mode="oaire"/>
@@ -182,13 +182,18 @@
             <xsl:attribute name="name">
             <xsl:text>source</xsl:text>
          </xsl:attribute>
-            <xsl:apply-templates select="doc:field[@name='value']" mode="field"/>
+            <xsl:apply-templates select="doc:field[@name='value'] | doc:element[@name='none']/doc:field[@name='value']" mode="field"/>
         </xsl:element>
     </xsl:template>        
     
     
     <!-- dc:language -->
     <!-- https://openaire-guidelines-for-literature-repository-managers.readthedocs.io/en/v4.0.0/field_language.html -->
+    <xsl:template match="doc:element[@name='dc']/doc:element[@name='language']/doc:field[@name='value']" mode="dc">
+        <element name="language">
+            <xsl:apply-templates select="." mode="field"/>
+        </element>
+    </xsl:template>
     <xsl:template match="doc:element[@name='dc']/doc:element[@name='language']/doc:element[@name!='none' and @name!='iso']"
         mode="dc">
         <xsl:element name="element">
@@ -225,7 +230,7 @@
             <xsl:attribute name="name">
             <xsl:text>publisher</xsl:text>
          </xsl:attribute>
-            <xsl:apply-templates select="doc:element/doc:field[@name='value'] | doc:element[@name='none']/doc:element/doc:field[@name='value']" mode="field"/>
+            <xsl:apply-templates select="doc:field[@name='value'] | doc:element/doc:field[@name='value'] | doc:element[@name='none']/doc:element/doc:field[@name='value']" mode="field"/>
         </xsl:element>
     </xsl:template>    
     
@@ -233,30 +238,18 @@
    <!-- datacite.titles -->
    <!-- https://openaire-guidelines-for-literature-repository-managers.readthedocs.io/en/v4.0.0/field_title.html -->
     <xsl:template match="doc:element[@name='dc']/doc:element[@name='title']" mode="datacite">
-        <xsl:element name="element">
-            <xsl:attribute name="name">
-            <xsl:text>titles</xsl:text>
-         </xsl:attribute>
-            <xsl:apply-templates select="." mode="datacite_title"/>
-        </xsl:element>
+        <element name="titles">
+            <xsl:for-each select="doc:field[@name='value'] | doc:element/doc:field[@name='value']
+                    | doc:element[@name='none']/doc:element/doc:field[@name='value']">
+                <element name="title">
+                    <xsl:call-template name="xmlLanguage">
+                        <xsl:with-param name="lang" select="if (ancestor::doc:element[3]) then ../@name else 'none'"/>
+                    </xsl:call-template>
+                    <xsl:apply-templates select="." mode="field"/>
+                </element>
+            </xsl:for-each>
+        </element>
     </xsl:template>
-
-   <!-- datacite.title -->
-    <xsl:template match="doc:element[@name='title']/doc:element" mode="datacite_title">
-        <!-- datacite.title -->
-        <xsl:for-each select="doc:field[@name='value'] | self::doc:element[@name='none']/doc:element/doc:field[@name='value']">
-            <xsl:element name="element">
-                <xsl:attribute name="name">
-                    <xsl:text>title</xsl:text>
-                </xsl:attribute>
-                <xsl:call-template name="xmlLanguage">
-                    <xsl:with-param name="lang" select="../@name"/>
-                </xsl:call-template>
-                <xsl:apply-templates select="." mode="field"/>
-            </xsl:element>
-        </xsl:for-each>
-    </xsl:template>    
-
 
     <!-- datacite.creators -->
     <!-- https://openaire-guidelines-for-literature-repository-managers.readthedocs.io/en/v4.0.0/field_creator.html -->
@@ -270,18 +263,13 @@
         </xsl:element>
     </xsl:template>
     <xsl:template match="doc:element[@name='dc']/doc:element[@name='creator']" mode="datacite">
-        <xsl:element name="element">
-            <xsl:attribute name="name">
-            <xsl:text>creators</xsl:text>
-         </xsl:attribute>
-            <xsl:apply-templates select="." mode="datacite_creator"/>
-        </xsl:element>
+        <element name="creators">
+            <xsl:apply-templates select="doc:field[@name='value'] | doc:element/doc:field[@name='value']
+                | doc:element/doc:element/doc:field[@name='value']" mode="datacite_creatorName"/>
+        </element>
     </xsl:template>
 
     <xsl:template match="doc:element[@name='author']/doc:element" mode="datacite_creator">
-        <xsl:apply-templates select="*" mode="datacite_creatorName"/>
-    </xsl:template>
-    <xsl:template match="doc:element[@name='creator']/doc:element" mode="datacite_creator">
         <xsl:apply-templates select="*" mode="datacite_creatorName"/>
     </xsl:template>
 
@@ -311,7 +299,7 @@
                 <xsl:attribute name="name">
                 <xsl:text>relatedIdentifiers</xsl:text>
              </xsl:attribute>
-                <xsl:apply-templates select="*" mode="datacite_relatedIdentifier"/>
+                <xsl:apply-templates select="doc:element" mode="datacite_relatedIdentifier"/>
             </xsl:element>
         </xsl:if>
     </xsl:template>
@@ -519,12 +507,12 @@
    <!-- datacite:subjects -->
    <!-- https://openaire-guidelines-for-literature-repository-managers.readthedocs.io/en/v4.0.0/field_subject.html -->
     <xsl:template match="doc:element[@name='dc']/doc:element[@name='subject']" mode="datacite">
-        <!-- The language is the immediate parent, even for qualified subjects. -->
+        <!-- Direct subjects have no language. Preserve the mapping of nested subjects. -->
         <element name="subjects">
             <xsl:for-each select=".//doc:field[@name='value'][normalize-space()]">
                 <element name="subject">
                     <xsl:call-template name="xmlLanguage">
-                        <xsl:with-param name="lang" select="../@name"/>
+                        <xsl:with-param name="lang" select="if (ancestor::doc:element[3]) then ../@name else 'none'"/>
                     </xsl:call-template>
                     <xsl:apply-templates select="." mode="field"/>
                 </element>
@@ -582,7 +570,7 @@
                 /doc:metadata/doc:element[@name='others']/doc:element[@name='access-status']/doc:field[@name='value'],
                 $rights/doc:element[@name='coar']/doc:element/doc:field[@name='value'],
                 $rights/doc:element[@name='accessrights']/doc:element/doc:field[@name='value'],
-                $rights/doc:element/doc:field[@name='value'])">
+                ($rights/doc:field[@name='value'] | $rights/doc:element/doc:field[@name='value']))">
                 <xsl:variable name="label">
                     <xsl:call-template name="normalizeRightsName">
                         <xsl:with-param name="unNormalizedName" select="replace(normalize-space(.), '^https://purl[.]org/', 'http://purl.org/')"/>
@@ -639,7 +627,8 @@
         <xsl:variable name="typeValue">
             <xsl:call-template name="normalizeTypeName">
                 <xsl:with-param name="unNormalizedName"
-                    select="replace(normalize-space(($coar, doc:element/doc:field[@name='value'][normalize-space()])[1]), '^https://purl[.]org/', 'http://purl.org/')"/>
+                    select="replace(normalize-space(($coar,
+                        (doc:field[@name='value'] | doc:element/doc:field[@name='value'])[normalize-space()])[1]), '^https://purl[.]org/', 'http://purl.org/')"/>
             </xsl:call-template>
         </xsl:variable>
         <xsl:variable name="resourceTypeGeneral">

@@ -150,12 +150,12 @@
                 return lrf:clean($value)
             )[. != '']"/>
 
-        <!-- Unqualified DSpace fields use one language level. Converted simple DC
+        <!-- Unqualified values may be direct or under a language. Converted simple DC
              can also have a language under 'none'. Keep real qualifiers out. -->
         <xsl:variable name="unqualifiedIdentifiers" as="xs:string*" select="
             distinct-values(
                 for $value in $dc/doc:element[@name='identifier']
-                    /(doc:element | doc:element[@name='none']/doc:element)/doc:field[@name='value'] except $enrichmentValues
+                    /(self::doc:element | doc:element | doc:element[@name='none']/doc:element)/doc:field[@name='value'] except $enrichmentValues
                 return lrf:clean($value)
             )[. != '']"/>
 
@@ -186,7 +186,7 @@
         <xsl:variable name="sourceReferenceValues" as="xs:string*" select="
             distinct-values(
                 for $value in $dc/doc:element[@name='source']
-                    /(doc:element | doc:element[@name='none']/doc:element)/doc:field[@name='value'] except $enrichmentValues
+                    /(self::doc:element | doc:element | doc:element[@name='none']/doc:element)/doc:field[@name='value'] except $enrichmentValues
                 return lrf:clean($value)
             )[. != '']"/>
 

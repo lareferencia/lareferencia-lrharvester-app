@@ -83,32 +83,18 @@
                         <xsl:attribute name="value"><xsl:value-of select="$fingerprint"/></xsl:attribute>
                     </xsl:element>
 
-                    <!-- dc.element.value -->
-                    <xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element/doc:element/doc:field[@name='value']">
-                        <xsl:call-template name="processField">
-                            <xsl:with-param name="name" select="../../@name"/>
-                            <xsl:with-param name="field" select="."/>
-                        </xsl:call-template>
-                    </xsl:for-each>
-                    
-                    <!-- dc.element.x.value -->
-                    <xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element/doc:element/doc:element/doc:field[@name='value']">
-                        
-                        <xsl:call-template name="processField">
-                            <xsl:with-param name="name" select="../../../@name"/>
-                            <xsl:with-param name="field" select="."/>
-                        </xsl:call-template>
-                    
-                    </xsl:for-each>
-
-                    <!-- dc.element.x.xvalue -->
-                    <xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element/doc:element/doc:element/doc:element/doc:field[@name='value']">
-
-                        <xsl:call-template name="processField">
-                            <xsl:with-param name="name" select="../../../../@name"/>
-                            <xsl:with-param name="field" select="."/>
-                        </xsl:call-template>
-
+                    <!-- Keep the supported depths together so mixed values retain source order. -->
+                    <xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element">
+                        <xsl:variable name="term" select="@name"/>
+                        <xsl:for-each select="doc:field[@name='value']
+                                | doc:element/doc:field[@name='value']
+                                | doc:element/doc:element/doc:field[@name='value']
+                                | doc:element/doc:element/doc:element/doc:field[@name='value']">
+                            <xsl:call-template name="processField">
+                                <xsl:with-param name="name" select="$term"/>
+                                <xsl:with-param name="field" select="."/>
+                            </xsl:call-template>
+                        </xsl:for-each>
                     </xsl:for-each>
 
                 </xsl:element>

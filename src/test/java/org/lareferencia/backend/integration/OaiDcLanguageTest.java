@@ -37,6 +37,102 @@ class OaiDcLanguageTest {
         return new OAIRecordMetadata(ID, convert(prefix, "xoai", new OAIRecordMetadata(ID, INPUT)));
     }
 
+    private static final String MIXED = """
+            <metadata xmlns="http://www.lyncode.com/xoai"><element name="dc">
+              <element name="title">
+                <field name="value">First</field>
+                <element name="none"><element name="es"><field name="value">Segundo</field></element></element>
+                <field name="value">Third</field>
+                <field name="other">Hidden</field>
+              </element>
+              <element name="creator"><field name="value">Ana</field></element>
+              <element name="type"><field name="value">info:eu-repo/semantics/doctoralThesis</field></element>
+              <element name="rights"><field name="value">info:eu-repo/semantics/openAccess</field></element>
+              <element name="identifier">
+                <field name="value">Local</field>
+                <element name="none"><field name="value">Local</field></element>
+                <field name="value">Other</field>
+                <field name="value">https://example.org/1</field>
+              </element>
+              <element name="language"><field name="value">spa</field></element>
+              <element name="subject"><field name="value">Maps</field></element>
+              <element name="source"><field name="value">Journal</field></element>
+              <element name="publisher"><field name="value">Press</field></element>
+              <element name="description">
+                <field name="value">Public</field>
+                <element name="provenance"><field name="value">Internal</field></element>
+              </element>
+            </element></metadata>""";
+
+    @Test
+    void providerIndexesDirectValuesForFilteringAndKeepsTheOriginalXml() throws Exception {
+        var record = new OAIRecordMetadata(ID, MIXED);
+        var doc = convert("xoai", "provider", record);
+        var xpath = XPathFactory.newInstance().newXPath();
+        assertEquals("First", xpath.evaluate("/doc/field[@name='metadata.dc.title'][1]", doc));
+        assertEquals("Segundo", xpath.evaluate("/doc/field[@name='metadata.dc.title'][2]", doc));
+        assertEquals("Third", xpath.evaluate("/doc/field[@name='metadata.dc.title'][3]", doc));
+        assertEquals("3", xpath.evaluate("count(/doc/field[@name='metadata.dc.title'])", doc));
+        assertEquals("info:eu-repo/semantics/doctoralThesis", xpath.evaluate("/doc/field[@name='metadata.dc.type']", doc));
+        assertEquals("Public", xpath.evaluate("/doc/field[@name='metadata.dc.description']", doc));
+        assertEquals("1", xpath.evaluate("count(/doc/field[@name='metadata.dc.description'])", doc));
+        assertEquals(record.toString(), xpath.evaluate("/doc/field[@name='item.compile']", doc));
+    }
+
+    @Test
+    void entitiesKeepTheOrderOfDirectAndNestedValues() throws Exception {
+        var doc = convert("xoai", "oaidc_entities", new OAIRecordMetadata(ID, MIXED));
+        var xpath = XPathFactory.newInstance().newXPath();
+        assertEquals("First", xpath.evaluate("//entity/field[@name='dc.title'][1]/@value", doc));
+        assertEquals("Segundo", xpath.evaluate("//entity/field[@name='dc.title'][2]/@value", doc));
+        assertEquals("Third", xpath.evaluate("//entity/field[@name='dc.title'][3]/@value", doc));
+        assertEquals("3", xpath.evaluate("count(//entity/field[@name='dc.title'])", doc));
+    }
+
+    @Test
+    void openAireBuildsStructuredValuesWithoutInventingLanguages() throws Exception {
+        var doc = convert("xoai", "xoai_openaire", new OAIRecordMetadata(ID, MIXED));
+        var result = new OAIRecordMetadata(ID, doc);
+        assertEquals(List.of("First", "Segundo", "Third"), result.getFieldOcurrences("datacite.titles.title"));
+        assertEquals(List.of("spa"), result.getFieldOcurrences("datacite.titles.title:lang"));
+        assertEquals(List.of("Ana"), result.getFieldOcurrences("datacite.creators.creator.creatorName"));
+        assertEquals(List.of("Maps"), result.getFieldOcurrences("datacite.subjects.subject"));
+        assertEquals(List.of(), result.getFieldOcurrences("datacite.subjects.subject:lang"));
+        assertEquals(List.of("Press"), result.getFieldOcurrences("dc.publisher"));
+        assertEquals(List.of("spa"), result.getFieldOcurrences("dc.language"));
+        assertEquals(List.of("Journal"), result.getFieldOcurrences("dc.source"));
+        assertEquals(List.of("open access"), result.getFieldOcurrences("datacite.rights"));
+        assertEquals(List.of("doctoral thesis"), result.getFieldOcurrences("oaire.resourceType"));
+        assertEquals("0", XPathFactory.newInstance().newXPath().evaluate(
+                "count(//*[local-name()='element']/text()[normalize-space()])", doc));
+    }
+
+    @Test
+    void openAirePrefersQualifiedCoarValuesOverDirectFallbacks() throws Exception {
+        var record = new OAIRecordMetadata(ID, MIXED);
+        record.addFieldOcurrence("dc.type.coar.none", "http://purl.org/coar/resource_type/c_2df8fbb1");
+        record.addFieldOcurrence("dc.rights.coar.none", "http://purl.org/coar/access_right/c_16ec");
+        var result = new OAIRecordMetadata(ID, convert("xoai", "xoai_openaire", record));
+        assertEquals(List.of("research article"), result.getFieldOcurrences("oaire.resourceType"));
+        assertEquals(List.of("restricted access"), result.getFieldOcurrences("datacite.rights"));
+    }
+
+    @Test
+    void vuFindSeparatesDirectIdentifiersFromUrlsAndKeepsIbictReferences() throws Exception {
+        var record = new OAIRecordMetadata(ID, MIXED);
+        var xpath = XPathFactory.newInstance().newXPath();
+        for (String profile : List.of("vufind5", "vufind5lr", "vufind5_ibict")) {
+            var doc = convert("xoai", profile, record);
+            assertEquals("First", xpath.evaluate("/doc/field[@name='title']", doc));
+            assertEquals("2", xpath.evaluate("count(/doc/field[@name='identifier_str_mv'])", doc));
+            assertEquals("Local", xpath.evaluate("/doc/field[@name='identifier_str_mv'][1]", doc));
+            assertEquals("Other", xpath.evaluate("/doc/field[@name='identifier_str_mv'][2]", doc));
+            assertEquals("https://example.org/1", xpath.evaluate("/doc/field[@name='url']", doc));
+            assertEquals(profile.equals("vufind5_ibict") ? "Journal" : "",
+                    xpath.evaluate("/doc/field[@name='source_reference_txt_mv']", doc));
+        }
+    }
+
     @Test
     void preservesOrderAndInheritedLanguageIncludingAnExplicitReset() throws Exception {
         var record = harvest("oai_dc");

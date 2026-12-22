@@ -102,9 +102,9 @@
                        'date', 'type', 'identifier', 'language', 'relation', 'rights',
                        'format', 'coverage', 'publisher', 'source')]">
                 <xsl:variable name="term" select="@name"/>
-                <xsl:for-each select="doc:element[not($term='description' and @name='provenance')]">
+                <xsl:for-each select="doc:field[@name='value'] | doc:element[not($term='description' and @name='provenance')]">
                     <xsl:variable name="author" select="$term='contributor' and @name='author'"/>
-                    <xsl:for-each select="doc:field[@name='value'] | doc:element/doc:field[@name='value']">
+                    <xsl:for-each select="self::doc:field | doc:field[@name='value'] | doc:element/doc:field[@name='value']">
                         <!-- Keep the provider's existing mapping for nested contributor.author. -->
                         <xsl:variable name="output" select="if ($author and ancestor::doc:element[4]) then 'creator' else $term"/>
                         <field name="metadata.dc.{$output}"><xsl:value-of select="."/></field>
