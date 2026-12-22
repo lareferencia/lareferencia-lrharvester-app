@@ -140,10 +140,19 @@
 	
 	
 	<!-- A manual frontend action for networks with a published metadata-tools package. -->
+	<bean id="semanticDbIndexerWorkerConfiguration" class="org.lareferencia.core.task.WorkerConfigurationDescriptor">
+		<property name="key" value="semanticDbIndexerWorker" />
+		<property name="beanName" value="semanticDbIndexerWorker" />
+		<property name="operationProperties" value="executeDeletion,executeIndexing" />
+	</bean>
+
 	<bean id="semanticDbIndexingAction" class="org.lareferencia.core.task.NetworkAction">
 		<property name="name" value="SEMANTIC_DB_INDEXING_ACTION"/>
 		<property name="description" value="Semantic Indexing (precomputed)"/>
-		<property name="workers"><list><value>semanticDbIndexerWorker</value></list></property>
+		<property name="steps"><list><bean class="org.lareferencia.core.task.WorkerStep">
+			<constructor-arg ref="semanticDbIndexerWorkerConfiguration"/>
+			<constructor-arg value="INDEX"/>
+		</bean></list></property>
 	</bean>
 
 	<bean id="semanticDbIndexerWorker" parent="frontendIndexerWorker" scope="prototype"
@@ -155,11 +164,20 @@
 		<property name="solrUrl" value="${indexing.embeddings.solr-url:${frontend.solr.url}}"/>
 	</bean>
 
-	<!-- The delete action uses the same destination and network filter as precomputed indexing. -->
+	<!-- Keep a distinct legacy destination until the operator aligns the settings. -->
 	<bean id="semanticDbDeleteAction" class="org.lareferencia.core.task.NetworkAction">
 		<property name="name" value="SEMANTIC_DB_DELETE_ACTION"/>
 		<property name="description" value="Remove Semantic Index (precomputed)"/>
-		<property name="workers"><list><value>semanticDbDeleteWorker</value></list></property>
+		<property name="steps"><list><bean class="org.lareferencia.core.task.WorkerStep">
+			<constructor-arg ref="semanticDbIndexerWorkerConfiguration"/>
+			<constructor-arg value="UNINDEX"/>
+			<constructor-arg value="semanticDbDeleteWorker"/>
+			<constructor-arg><list>
+				<value>solrUrl</value>
+				<value>solrNetworkIDField</value>
+				<value>serialLaneId</value>
+			</list></constructor-arg>
+		</bean></list></property>
 	</bean>
 
 	<bean id="semanticDbDeleteWorker" parent="frontendDeleteWorker" scope="prototype">

@@ -40,6 +40,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.lareferencia.backend.api.v5.ApiV5IndexingProfileController;
 import org.lareferencia.backend.api.v5.ApiV5NetworkActionService;
 import org.lareferencia.backend.api.v5.ApiV5ExceptionHandler;
@@ -78,7 +80,6 @@ import org.lareferencia.core.task.ApplicationWorkerConfigurationService;
 import org.lareferencia.core.task.NetworkAction;
 import org.lareferencia.core.task.NetworkActionkManager;
 import org.lareferencia.core.worker.NetworkRunningContext;
-import org.lareferencia.core.worker.indexing.FullUnindexerWorker;
 import org.lareferencia.core.worker.indexing.IndexerWorker;
 import org.lareferencia.core.worker.validation.RuleConfigurationException;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -314,6 +315,88 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "XOAI, xoaiIndexer, xoaiDeleteWorker",
+            "SEMANTIC, semanticIndexer, semanticDeleteWorker",
+            "SEMANTIC_DB, semanticDbIndexerWorker, semanticDbDeleteWorker"
+    })
+    void removalKeepsLegacySettingsUntilAlignedThenFollowsThePublisher(
+            String prefix, String publisher, String legacy) throws Exception {
+        String removal = prefix + "_DELETE_ACTION";
+        var network = snapshot.getNetwork();
+        String acronym = network.getAcronym();
+        var action = actionCatalog.require("legacy", removal);
+        var original = (ObjectNode) workers.configuration("legacy", publisher);
+        var oldDelete = new NetworkAction();
+        oldDelete.setName(removal);
+        oldDelete.setWorkers(List.of(legacy));
+        var oldActions = networkActionManager.getActions().stream()
+                .map(item -> item.getName().equals(removal) ? oldDelete : item).toList();
+        workers.reconcile("legacy", oldActions, "old-installation");
+        var oldSettings = (ObjectNode) workers.configuration("legacy", legacy);
+        try (var client = solrClient()) {
+            actionCatalog.replace("legacy", removal, true, action.getConfiguration(), "test");
+            // Both operations use disposable Solr. Deliberately start with different network fields.
+            var shared = original.deepCopy().put("solrUrl", client.getBaseURL())
+                    .put("solrNetworkIDField", "network_acronym_str");
+            workers.replace("legacy", publisher, shared, "test");
+            var previous = oldSettings.deepCopy().put("solrUrl", client.getBaseURL())
+                    .put("solrNetworkIDField", "item.collections");
+            workers.replace("legacy", legacy, previous, "test");
+            networkActionManager.refreshActionCatalog("upgrade");
+            assertTrue(workers.isAvailable("legacy", legacy));
+            assertEquals(legacy, actionCatalog.require("legacy", removal).getDefinition().path("workerKeys").get(0).asText());
+
+            var oldDoc = new SolrInputDocument();
+            oldDoc.addField("id", acronym + "_old");
+            oldDoc.addField("item.collections", acronym);
+            client.add(oldDoc);
+            addControlDocument(client, acronym);
+            addControlDocument(client, acronym + "OTHER");
+            networkActionManager.executeAction(removal, false, network);
+            awaitMissing(client, acronym + "_old");
+            assertEquals(1L, client.query(new SolrQuery("id:" + acronym)).getResults().getNumFound());
+
+            previous.put("solrNetworkIDField", "network_acronym_str").put("serialLaneId", 77);
+            workers.replace("legacy", legacy, previous, "test");
+            networkActionManager.refreshActionCatalog("different-lane");
+            assertTrue(workers.isAvailable("legacy", legacy));
+
+            previous.set("serialLaneId", shared.get("serialLaneId"));
+            if (prefix.equals("XOAI")) {
+                // Once aligned, even historical mode switches cannot turn UNINDEX into INDEX.
+                previous.put("executeIndexing", true).put("executeDeletion", false);
+            }
+            workers.replace("legacy", legacy, previous, "test");
+            networkActionManager.refreshActionCatalog("aligned");
+            assertFalse(workers.isAvailable("legacy", legacy));
+            assertEquals(previous, workers.configuration("legacy", legacy));
+            var rejected = assertThrows(ApplicationActionPolicyException.class,
+                    () -> workers.replace("legacy", legacy, previous, "test"));
+            assertEquals("WORKER_CONFIGURATION_UNAVAILABLE", rejected.getCode());
+            assertEquals(publisher, actionCatalog.require("legacy", removal).getDefinition().path("workerKeys").get(0).asText());
+            assertFalse(shared.has("executeIndexing"));
+            assertFalse(shared.has("executeDeletion"));
+
+            // Neither the API embedding service nor a local vector package is needed to unindex.
+            networkActionManager.executeAction(removal, false, network);
+            awaitMissing(client, acronym);
+            assertEquals(1L, client.query(new SolrQuery("id:" + acronym + "OTHER")).getResults().getNumFound());
+            org.mockito.Mockito.verifyNoInteractions(embeddingService);
+        } finally {
+            workers.replace("legacy", publisher, original, "test");
+            actionCatalog.replace("legacy", removal, action.isEnabled(), action.getConfiguration(), "test");
+            networkActionManager.refreshActionCatalog("restart");
+        }
+        assertFalse(workers.isAvailable("legacy", legacy));
+    }
+
+    private void awaitMissing(HttpSolrClient client, String id) {
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
+                assertEquals(0L, client.query(new SolrQuery("id:" + id)).getResults().getNumFound()));
+    }
+
     @Test
     void removalsRejectSchedulesAndIgnoreOldFlagsWithoutChangingStoredPolicies(
             @Autowired ApiV5NetworkActionService actions) {
@@ -321,7 +404,8 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
         var descriptors = networkActionManager.getActions().stream()
                 .collect(Collectors.toMap(NetworkAction::getName, action -> action));
         for (String key : List.of("FRONTEND_DELETE_ACTION", "THESIS_DELETE_ACTION", "XOAI_DELETE_ACTION",
-                "SEMANTIC_DELETE_ACTION", "SEMANTIC_DB_DELETE_ACTION", "NETWORK_DELETE_ACTION")) {
+                "SEMANTIC_DELETE_ACTION", "SEMANTIC_DB_DELETE_ACTION", "NETWORK_DELETE_ACTION",
+                "METADATA_ORPHAN_CLEANUP_ACTION")) {
             var definition = actionCatalog.require("legacy", key).getDefinition();
             assertTrue(definition.path("manualOnly").asBoolean(), key);
             assertFalse(definition.path("schedulable").asBoolean(), key);
@@ -757,11 +841,14 @@ public class SemanticIndexerPipelineIntegrationTest extends BaseIntegrationTest 
             // Validation advanced, but the latest snapshot has never been published.
             var child = incrementalChild(snapshot);
 
-            var delete = context.getBean("semanticDeleteWorker", FullUnindexerWorker.class);
-            delete.setRunningContext(new NetworkRunningContext(network));
-            delete.run();
-            assertEquals("Completed", delete.getStatus());
-            assertEquals(0L, client.query(query).getResults().getNumFound());
+            var removal = actionCatalog.require("legacy", "SEMANTIC_DELETE_ACTION");
+            actionCatalog.replace("legacy", removal.getActionKey(), true, removal.getConfiguration(), "test");
+            try {
+                networkActionManager.executeAction(removal.getActionKey(), false, network);
+                awaitMissing(client, id);
+            } finally {
+                actionCatalog.replace("legacy", removal.getActionKey(), removal.isEnabled(), removal.getConfiguration(), "test");
+            }
             assertEquals(SnapshotIndexStatus.UNKNOWN, indexing.workerStatus(snapshot.getId(), "frontendIndexerWorker"));
 
             runFrontend(network, true);
