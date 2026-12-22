@@ -34,7 +34,7 @@
                     <constructor-arg type="String" value="imf"/>
                     <constructor-arg type="String" value="xoai"/>
                     <constructor-arg type="String"
-                        value="${config.dir.path}/mdfcrosswalks/oai_dc2xoai.xsl"/>
+                        value="${config.dir.path}/mdfcrosswalks/imf2xoai.xsl"/>
                 </bean>
                 <bean class="org.lareferencia.core.metadata.XsltMDFormatTransformer">
                     <constructor-arg type="String" value="oai_dc"/>

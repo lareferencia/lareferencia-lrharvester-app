@@ -39,178 +39,41 @@
 		
 	<xsl:strip-space elements="*"/>
 	 
+    <xsl:param name="preserveLanguage" as="xs:boolean" select="true()"/>
+
     <xsl:template match="oai_dc:dc">
-
-
-
 <metadata xmlns="http://www.lyncode.com/xoai" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.lyncode.com/xoai http://www.lyncode.com/xsd/xoai.xsd">
-	<element name="dc">
-		<xsl:if test="//dc:title">
-			<element name="title">
-				<element name="none">
-					<xsl:for-each select="//dc:title">
-						<field name="value">
-							<xsl:value-of select="." />
-						</field>
-					</xsl:for-each>
-				</element>
-			</element>
-		</xsl:if>
-		<xsl:if test="//dc:creator">
-			<element name="creator">
-				<element name="none">
-					<xsl:for-each select="//dc:creator">
-						<field name="value">
-							<xsl:value-of select="." />
-						</field>
-					</xsl:for-each>
-				</element>
-			</element>
-		</xsl:if>
-		<xsl:if test="//dc:subject">
-			<element name="subject">
-				<element name="none">
-					<xsl:for-each select="//dc:subject">
-						<field name="value">
-							<xsl:value-of select="." />
-						</field>
-					</xsl:for-each>
-				</element>
-			</element>
-		</xsl:if>
-		<xsl:if test="//dc:description">
-			<element name="description">
-				<element name="none">
-					<xsl:for-each select="//dc:description">
-						<field name="value">
-							<xsl:value-of select="." />
-						</field>
-					</xsl:for-each>
-				</element>
-			</element>
-		</xsl:if>
-		<xsl:if test="//dc:publisher">
-			<element name="publisher">
-				<element name="none">
-					<xsl:for-each select="//dc:publisher">
-						<field name="value">
-							<xsl:value-of select="." />
-						</field>
-					</xsl:for-each>
-				</element>
-			</element>
-		</xsl:if>
-		<xsl:if test="//dc:contributor">
-			<element name="contributor">
-				<element name="none">
-					<xsl:for-each select="//dc:contributor">
-						<field name="value">
-							<xsl:value-of select="." />
-						</field>
-					</xsl:for-each>
-				</element>
-			</element>
-		</xsl:if>
-		<xsl:if test="//dc:date">
-			<element name="date">
-				<element name="none">
-					<xsl:for-each select="//dc:date">
-						<field name="value">
-							<xsl:value-of select="." />
-						</field>
-					</xsl:for-each>
-				</element>
-			</element>
-		</xsl:if>
-		<xsl:if test="//dc:type">
-			<element name="type">
-				<element name="none">
-					<xsl:for-each select="//dc:type">
-						<field name="value">
-							<xsl:value-of select="." />
-						</field>
-					</xsl:for-each>
-				</element>
-			</element>
-		</xsl:if>
-		<xsl:if test="//dc:format">
-			<element name="format">
-				<element name="none">
-					<xsl:for-each select="//dc:format">
-						<field name="value">
-							<xsl:value-of select="." />
-						</field>
-					</xsl:for-each>
-				</element>
-			</element>
-		</xsl:if>
-		<xsl:if test="//dc:identifier">
-			<element name="identifier">
-				<element name="none">
-					<xsl:for-each select="//dc:identifier">
-						<field name="value">
-							<xsl:value-of select="." />
-						</field>
-					</xsl:for-each>
-				</element>
-			</element>
-		</xsl:if>
-		<xsl:if test="//dc:source">
-			<element name="source">
-				<element name="none">
-					<xsl:for-each select="//dc:source">
-						<field name="value">
-							<xsl:value-of select="." />
-						</field>
-					</xsl:for-each>
-				</element>
-			</element>
-		</xsl:if>
-		<xsl:if test="//dc:language">
-			<element name="language">
-				<element name="none">
-					<xsl:for-each select="//dc:language">
-						<field name="value">
-							<xsl:value-of select="." />
-						</field>
-					</xsl:for-each>
-				</element>
-			</element>
-		</xsl:if>
-		<xsl:if test="//dc:relation">
-			<element name="relation">
-				<element name="none">
-					<xsl:for-each select="//dc:relation">
-						<field name="value">
-							<xsl:value-of select="." />
-						</field>
-					</xsl:for-each>
-				</element>
-			</element>
-		</xsl:if>
-		<xsl:if test="//dc:coverage">
-			<element name="coverage">
-				<element name="none">
-					<xsl:for-each select="//dc:coverage">
-						<field name="value">
-							<xsl:value-of select="." />
-						</field>
-					</xsl:for-each>
-				</element>
-			</element>
-		</xsl:if>
-		<xsl:if test="//dc:rights">
-			<element name="rights">
-				<element name="none">
-					<xsl:for-each select="//dc:rights">
-						<field name="value">
-							<xsl:value-of select="." />
-						</field>
-					</xsl:for-each>
-				</element>
-			</element>
-		</xsl:if>
-	</element>
+    <element name="dc">
+        <!-- Keep the existing term order and the original order of values within a term. -->
+        <xsl:variable name="values" select=".//dc:*"/>
+        <xsl:for-each select="('title', 'creator', 'subject', 'description', 'publisher',
+                               'contributor', 'date', 'type', 'format', 'identifier',
+                               'source', 'language', 'relation', 'coverage', 'rights')">
+            <xsl:variable name="term" select="."/>
+            <xsl:variable name="occurrences" select="$values[local-name() = $term]"/>
+            <xsl:if test="$occurrences">
+                <element name="{$term}">
+                    <!-- Simple DC has no qualifier. Retain the historical 'none' path. -->
+                    <element name="none">
+                        <xsl:for-each select="$occurrences">
+                            <!-- An empty xml:lang cancels an inherited language. -->
+                            <xsl:variable name="lang" select="normalize-space(ancestor-or-self::*[@xml:lang][1]/@xml:lang)"/>
+                            <xsl:choose>
+                                <xsl:when test="$preserveLanguage and $lang != '' and not(lower-case($lang) = ('none', '*'))">
+                                    <element name="{$lang}">
+                                        <field name="value"><xsl:value-of select="."/></field>
+                                    </element>
+                                </xsl:when>
+                                <xsl:otherwise>
+                                    <field name="value"><xsl:value-of select="."/></field>
+                                </xsl:otherwise>
+                            </xsl:choose>
+                        </xsl:for-each>
+                    </element>
+                </element>
+            </xsl:if>
+        </xsl:for-each>
+    </element>
 
 	<element name="bundles" />
 

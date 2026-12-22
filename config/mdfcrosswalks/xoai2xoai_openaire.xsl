@@ -204,7 +204,7 @@
             <xsl:attribute name="name">
             <xsl:text>language</xsl:text>
          </xsl:attribute>
-            <xsl:apply-templates select="doc:field[@name='value']" mode="field"/>
+            <xsl:apply-templates select="doc:field[@name='value'] | doc:element/doc:field[@name='value']" mode="field"/>
         </xsl:element>
     </xsl:template>
     <xsl:template match="doc:element[@name='dc']/doc:element[@name='language']/doc:element[@name='iso']"
@@ -225,7 +225,7 @@
             <xsl:attribute name="name">
             <xsl:text>publisher</xsl:text>
          </xsl:attribute>
-            <xsl:apply-templates select="doc:element/doc:field[@name='value']" mode="field"/>
+            <xsl:apply-templates select="doc:element/doc:field[@name='value'] | doc:element[@name='none']/doc:element/doc:field[@name='value']" mode="field"/>
         </xsl:element>
     </xsl:template>    
     
@@ -244,7 +244,7 @@
    <!-- datacite.title -->
     <xsl:template match="doc:element[@name='title']/doc:element" mode="datacite_title">
         <!-- datacite.title -->
-        <xsl:for-each select="./doc:field[@name='value']">
+        <xsl:for-each select="doc:field[@name='value'] | self::doc:element[@name='none']/doc:element/doc:field[@name='value']">
             <xsl:element name="element">
                 <xsl:attribute name="name">
                     <xsl:text>title</xsl:text>

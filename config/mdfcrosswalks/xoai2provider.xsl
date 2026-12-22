@@ -96,132 +96,25 @@
             
             <field name="item.communities">com_<xsl:value-of select="$institutionAcronym"/></field>
 			
-			<!-- dc.title -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='title']/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.title"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.title.* -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='title']/doc:element/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.title"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.creator -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='creator']/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.creator"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.contributor.author -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='contributor']/doc:element[@name='author']/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.creator"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.contributor.* (!author) -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='contributor']/doc:element[@name!='author']/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.contributor"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.contributor -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='contributor']/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.contributor"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.subject -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='subject']/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.subject"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.subject.* -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='subject']/doc:element/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.subject"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.description -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='description']/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.description"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.description.* (not provenance)-->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='description']/doc:element[@name!='provenance']/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.description"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.date -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='date']/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.date"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.date.* -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='date']/doc:element/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.date"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.type -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='type']/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.type"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.type.* -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='type']/doc:element/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.type"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.identifier -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='identifier']/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.identifier"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.identifier.* -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='identifier']/doc:element/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.identifier"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.language -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='language']/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.language"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.language.* -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='language']/doc:element/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.language"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.relation -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='relation']/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.relation"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.relation.* -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='relation']/doc:element/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.relation"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.rights -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='rights']/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.rights"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.rights.* -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='rights']/doc:element/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.rights"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.format -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='format']/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.format"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.format.* -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='format']/doc:element/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.format"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- ? -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='bitstreams']/doc:element[@name='bitstream']/doc:field[@name='format']">
-				<field name="metadata.dc.format"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.coverage -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='coverage']/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.coverage"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.coverage.* -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='coverage']/doc:element/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.coverage"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.publisher -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='publisher']/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.publisher"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.publisher.* -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='publisher']/doc:element/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.publisher"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.source -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='source']/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.source"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			<!-- dc.source.* -->
-			<xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[@name='source']/doc:element/doc:element/doc:field[@name='value']">
-				<field name="metadata.dc.source"><xsl:value-of select="." /></field>
-			</xsl:for-each>
-			
-			
+            <!-- Read plain and language-bearing occurrences in document order. -->
+            <xsl:for-each select="doc:metadata/doc:element[@name='dc']/doc:element[
+                @name=('title', 'creator', 'contributor', 'subject', 'description',
+                       'date', 'type', 'identifier', 'language', 'relation', 'rights',
+                       'format', 'coverage', 'publisher', 'source')]">
+                <xsl:variable name="term" select="@name"/>
+                <xsl:for-each select="doc:element[not($term='description' and @name='provenance')]">
+                    <xsl:variable name="author" select="$term='contributor' and @name='author'"/>
+                    <xsl:for-each select="doc:field[@name='value'] | doc:element/doc:field[@name='value']">
+                        <!-- Keep the provider's existing mapping for nested contributor.author. -->
+                        <xsl:variable name="output" select="if ($author and ancestor::doc:element[4]) then 'creator' else $term"/>
+                        <field name="metadata.dc.{$output}"><xsl:value-of select="."/></field>
+                    </xsl:for-each>
+                </xsl:for-each>
+            </xsl:for-each>
+            <xsl:for-each select="doc:metadata/doc:element[@name='bitstreams']/doc:element[@name='bitstream']/doc:field[@name='format']">
+                <field name="metadata.dc.format"><xsl:value-of select="."/></field>
+            </xsl:for-each>
+
 			<field name="item.compile"><xsl:value-of select="$metadata"/></field>
 			
 		</doc>
