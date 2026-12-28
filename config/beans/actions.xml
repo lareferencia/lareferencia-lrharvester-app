@@ -44,7 +44,7 @@
 	
 	<import resource="index.frontend.actions.xml" /> <!-- OTHER THAN RCAPP -->
 	<import resource="index.frontend.semantic.xml" /> <!-- SEMANTIC SEARCH INDEXING -->
-	<!--import resource="index.thesis.actions.xml" /--> <!-- IBICT ONLY -->
+	<import resource="index.frontend.thesis.xml" />
 	
 	<import resource="xoai.actions.xml" />
 

@@ -1,6 +1,6 @@
 package org.lareferencia.backend.api.v5;
 
-import static org.lareferencia.backend.api.v5.ApiV5NetworkTransferDtos.*;
+import static org.lareferencia.core.transfer.NetworkTransferDtos.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;

@@ -34,7 +34,7 @@
                     <constructor-arg type="String" value="imf"/>
                     <constructor-arg type="String" value="xoai"/>
                     <constructor-arg type="String"
-                        value="${config.dir.path}/mdfcrosswalks/oai_dc2xoai.xsl"/>
+                        value="${config.dir.path}/mdfcrosswalks/imf2xoai.xsl"/>
                 </bean>
                 <bean class="org.lareferencia.core.metadata.XsltMDFormatTransformer">
                     <constructor-arg type="String" value="oai_dc"/>
@@ -160,6 +160,13 @@
                     <constructor-arg type="String" value="xoai_openaire"/>
                     <constructor-arg type="String"
                         value="${config.dir.path}/mdfcrosswalks/xoai2xoai_openaire.xsl"/>
+                </bean>
+                <!-- Stored XOAI-OpenAIRE to DSpace XOAI (distinct from native OpenAIRE 4). -->
+                <bean class="org.lareferencia.core.metadata.XsltMDFormatTransformer">
+                    <constructor-arg type="String" value="xoai_openaire"/>
+                    <constructor-arg type="String" value="xoai"/>
+                    <constructor-arg type="String"
+                        value="${config.dir.path}/mdfcrosswalks/xoai_openaire2xoai.xsl"/>
                 </bean>
                 <!-- RCAAP: Custom Bean for RCAAP legacy core transformation -->
                 <bean class="org.lareferencia.core.metadata.XsltMDFormatTransformer">

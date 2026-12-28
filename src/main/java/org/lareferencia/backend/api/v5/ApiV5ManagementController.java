@@ -2,6 +2,7 @@ package org.lareferencia.backend.api.v5;
 
 import static org.lareferencia.backend.api.v5.ApiV5Dtos.*;
 
+import org.lareferencia.core.transfer.NetworkAttributeProfiles.AttributeProfileResponse;
 import java.util.List;
 import java.util.Locale;
 

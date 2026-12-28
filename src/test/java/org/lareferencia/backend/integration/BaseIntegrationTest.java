@@ -7,6 +7,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestPropertySource;
@@ -18,7 +19,9 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
 
 @Testcontainers
-@TestPropertySource(locations = "file:config/application.properties.model")
+// Close Hibernate while this class's PostgreSQL container is still available for schema cleanup.
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+@TestPropertySource(locations = "file:config/application.properties.model", properties = "spring.jpa.hibernate.ddl-auto=create-drop")
 public abstract class BaseIntegrationTest {
 
     private static final Logger logger = LoggerFactory.getLogger(BaseIntegrationTest.class);
@@ -48,8 +51,6 @@ public abstract class BaseIntegrationTest {
         registry.add("spring.liquibase.enabled", () -> "false");
         registry.add("spring.flyway.enabled", () -> "false");
         
-        // Garante que o Hibernate crie as tabelas no container vazio
-        registry.add("spring.jpa.hibernate.ddl-auto", () -> "create-drop");
         registry.add("spring.jpa.show-sql", () -> "false");
         // Match the historical production table/column names used by native queries.
         registry.add("spring.jpa.hibernate.naming.physical-strategy",

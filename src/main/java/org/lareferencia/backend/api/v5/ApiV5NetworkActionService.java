@@ -55,7 +55,8 @@ public class ApiV5NetworkActionService {
 
     private NetworkActionResponse response(NetworkActionConfiguration row) {
         var app = row.getApplicationAction();
-        return new NetworkActionResponse(app.getActionKey(), app.getExecutionOrder(), catalog.state(app).name(), row.isEnabled(), row.isScheduleEnabled(),
+        return new NetworkActionResponse(app.getActionKey(), app.getExecutionOrder(), catalog.state(app).name(),
+                row.isEnabled(), configurations.effectiveScheduleEnabled(row),
                 row.getConfiguration(), configurations.effectiveConfiguration(row), app.getDefinition().path("schema"),
                 app.getDefinition().path("uiSchema"), List.of(), row.getUpdatedAt(), row.getUpdatedBy());
     }

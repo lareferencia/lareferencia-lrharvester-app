@@ -53,7 +53,7 @@
                 select="doc:metadata/doc:element[@name='bundles']/doc:element[@name='bundle']" mode="dc"/>
             <!-- dc:language -->
             <xsl:apply-templates
-                select="doc:metadata/doc:element[@name='dc']/doc:element[@name='language']/doc:element"
+                select="doc:metadata/doc:element[@name='dc']/doc:element[@name='language']/(doc:field[@name='value'] | doc:element)"
                 mode="dc"/>
             <!-- dc:publisher -->
             <xsl:apply-templates
@@ -96,9 +96,7 @@
             <xsl:apply-templates
                 select="doc:metadata/doc:element[@name='dc']/doc:element[@name='date']" mode="datacite"/>
 
-            <!-- datacite:rights -->
-            <xsl:apply-templates
-                select="doc:metadata/doc:element[@name='dc']/doc:element[@name='rights']" mode="datacite"/>
+            <xsl:call-template name="accessRights"/>
             <!-- datacite:subject -->
             <xsl:apply-templates
                 select="doc:metadata/doc:element[@name='dc']/doc:element[@name='subject']" mode="datacite"/>
@@ -124,7 +122,8 @@
                 select="doc:metadata/doc:element[@name='oaire']/doc:element[@name='citation']" mode="oaire"/>            
             <!-- oaire:resourceType -->
             <xsl:apply-templates
-                select="doc:metadata/doc:element[@name='dc']/doc:element[@name='type']" mode="oaire"/>
+                select="doc:metadata/doc:element[@name='dc']/doc:element[@name='type']
+                    [doc:field[@name='value'][normalize-space()] or doc:element/doc:field[@name='value'][normalize-space()] or doc:element[@name='coar']/doc:element/doc:field[@name='value'][normalize-space()]]" mode="oaire"/>
             <!-- oaire:fundingRefence -->
             <xsl:apply-templates
                 select="doc:metadata/doc:element[@name='dc']/doc:element[@name='relation']" mode="oaire"/>
@@ -183,13 +182,18 @@
             <xsl:attribute name="name">
             <xsl:text>source</xsl:text>
          </xsl:attribute>
-            <xsl:apply-templates select="doc:field[@name='value']" mode="field"/>
+            <xsl:apply-templates select="doc:field[@name='value'] | doc:element[@name='none']/doc:field[@name='value']" mode="field"/>
         </xsl:element>
     </xsl:template>        
     
     
     <!-- dc:language -->
     <!-- https://openaire-guidelines-for-literature-repository-managers.readthedocs.io/en/v4.0.0/field_language.html -->
+    <xsl:template match="doc:element[@name='dc']/doc:element[@name='language']/doc:field[@name='value']" mode="dc">
+        <element name="language">
+            <xsl:apply-templates select="." mode="field"/>
+        </element>
+    </xsl:template>
     <xsl:template match="doc:element[@name='dc']/doc:element[@name='language']/doc:element[@name!='none' and @name!='iso']"
         mode="dc">
         <xsl:element name="element">
@@ -205,7 +209,7 @@
             <xsl:attribute name="name">
             <xsl:text>language</xsl:text>
          </xsl:attribute>
-            <xsl:apply-templates select="doc:field[@name='value']" mode="field"/>
+            <xsl:apply-templates select="doc:field[@name='value'] | doc:element/doc:field[@name='value']" mode="field"/>
         </xsl:element>
     </xsl:template>
     <xsl:template match="doc:element[@name='dc']/doc:element[@name='language']/doc:element[@name='iso']"
@@ -226,7 +230,7 @@
             <xsl:attribute name="name">
             <xsl:text>publisher</xsl:text>
          </xsl:attribute>
-            <xsl:apply-templates select="doc:element/doc:field[@name='value']" mode="field"/>
+            <xsl:apply-templates select="doc:field[@name='value'] | doc:element/doc:field[@name='value'] | doc:element[@name='none']/doc:element/doc:field[@name='value']" mode="field"/>
         </xsl:element>
     </xsl:template>    
     
@@ -234,30 +238,18 @@
    <!-- datacite.titles -->
    <!-- https://openaire-guidelines-for-literature-repository-managers.readthedocs.io/en/v4.0.0/field_title.html -->
     <xsl:template match="doc:element[@name='dc']/doc:element[@name='title']" mode="datacite">
-        <xsl:element name="element">
-            <xsl:attribute name="name">
-            <xsl:text>titles</xsl:text>
-         </xsl:attribute>
-            <xsl:apply-templates select="." mode="datacite_title"/>
-        </xsl:element>
+        <element name="titles">
+            <xsl:for-each select="doc:field[@name='value'] | doc:element/doc:field[@name='value']
+                    | doc:element[@name='none']/doc:element/doc:field[@name='value']">
+                <element name="title">
+                    <xsl:call-template name="xmlLanguage">
+                        <xsl:with-param name="lang" select="if (ancestor::doc:element[3]) then ../@name else 'none'"/>
+                    </xsl:call-template>
+                    <xsl:apply-templates select="." mode="field"/>
+                </element>
+            </xsl:for-each>
+        </element>
     </xsl:template>
-
-   <!-- datacite.title -->
-    <xsl:template match="doc:element[@name='title']/doc:element" mode="datacite_title">
-        <!-- datacite.title -->
-        <xsl:for-each select="./doc:field[@name='value']">
-            <xsl:element name="element">
-                <xsl:attribute name="name">
-                    <xsl:text>title</xsl:text>
-                </xsl:attribute>
-                <xsl:call-template name="xmlLanguage">
-                    <xsl:with-param name="lang" select="../@name"/>
-                </xsl:call-template>
-                <xsl:apply-templates select="." mode="field"/>
-            </xsl:element>
-        </xsl:for-each>
-    </xsl:template>    
-
 
     <!-- datacite.creators -->
     <!-- https://openaire-guidelines-for-literature-repository-managers.readthedocs.io/en/v4.0.0/field_creator.html -->
@@ -271,18 +263,13 @@
         </xsl:element>
     </xsl:template>
     <xsl:template match="doc:element[@name='dc']/doc:element[@name='creator']" mode="datacite">
-        <xsl:element name="element">
-            <xsl:attribute name="name">
-            <xsl:text>creators</xsl:text>
-         </xsl:attribute>
-            <xsl:apply-templates select="." mode="datacite_creator"/>
-        </xsl:element>
+        <element name="creators">
+            <xsl:apply-templates select="doc:field[@name='value'] | doc:element/doc:field[@name='value']
+                | doc:element/doc:element/doc:field[@name='value']" mode="datacite_creatorName"/>
+        </element>
     </xsl:template>
 
     <xsl:template match="doc:element[@name='author']/doc:element" mode="datacite_creator">
-        <xsl:apply-templates select="*" mode="datacite_creatorName"/>
-    </xsl:template>
-    <xsl:template match="doc:element[@name='creator']/doc:element" mode="datacite_creator">
         <xsl:apply-templates select="*" mode="datacite_creatorName"/>
     </xsl:template>
 
@@ -312,7 +299,7 @@
                 <xsl:attribute name="name">
                 <xsl:text>relatedIdentifiers</xsl:text>
              </xsl:attribute>
-                <xsl:apply-templates select="*" mode="datacite_relatedIdentifier"/>
+                <xsl:apply-templates select="doc:element" mode="datacite_relatedIdentifier"/>
             </xsl:element>
         </xsl:if>
     </xsl:template>
@@ -520,33 +507,18 @@
    <!-- datacite:subjects -->
    <!-- https://openaire-guidelines-for-literature-repository-managers.readthedocs.io/en/v4.0.0/field_subject.html -->
     <xsl:template match="doc:element[@name='dc']/doc:element[@name='subject']" mode="datacite">
-        <xsl:element name="element">
-            <xsl:attribute name="name">
-            <xsl:text>subjects</xsl:text>
-         </xsl:attribute>
-            <xsl:for-each select="doc:element">
-                <xsl:apply-templates select="." mode="datacite_subject"/>
+        <!-- Direct subjects have no language. Preserve the mapping of nested subjects. -->
+        <element name="subjects">
+            <xsl:for-each select=".//doc:field[@name='value'][normalize-space()]">
+                <element name="subject">
+                    <xsl:call-template name="xmlLanguage">
+                        <xsl:with-param name="lang" select="if (ancestor::doc:element[3]) then ../@name else 'none'"/>
+                    </xsl:call-template>
+                    <xsl:apply-templates select="." mode="field"/>
+                </element>
             </xsl:for-each>
-        </xsl:element>
-    </xsl:template>    
-    
-
-   <!-- datacite:subject -->
-    <xsl:template match="doc:element[@name='subject']/doc:element" mode="datacite_subject">
-        <xsl:for-each select="doc:field[@name='value']">
-            <xsl:element name="element">
-                <xsl:attribute name="name">
-                <xsl:text>subject</xsl:text>
-             </xsl:attribute>
-                <xsl:call-template name="xmlLanguage">
-                    <xsl:with-param name="lang" select="../@name"/>
-                </xsl:call-template>
-                <xsl:apply-templates select="text()" mode="field"/>
-            </xsl:element>
-        </xsl:for-each>
-        <!-- TODO handle special types like fos -->
-    </xsl:template>    
-
+        </element>
+    </xsl:template>
 
     <!-- datacite.dates -->
     <!-- https://openaire-guidelines-for-literature-repository-managers.readthedocs.io/en/v4.0.0/field_embargoenddate.html -->
@@ -563,48 +535,8 @@
         </xsl:element>
     </xsl:template>
 
-    <!-- datacite.date @name=issued or @name=accepted -->
-    <!-- https://openaire-guidelines-for-literature-repository-managers.readthedocs.io/en/v4.0.0/field_publicationdate.html -->
-    <xsl:template
-        match="doc:element[@name='dc']/doc:element[@name='date']/doc:element[@name='issued' or @name='accepted']"
-        mode="datacite">
-        <xsl:variable name="dc_date_value" select="doc:element/doc:field[@name='value']/text()"/>
-        <xsl:element name="element">
-            <xsl:attribute name="name">
-            <xsl:text>date</xsl:text>
-         </xsl:attribute>
-            <xsl:element name="element">
-                <xsl:attribute name="name">
-                    <xsl:text>Accepted</xsl:text>
-                </xsl:attribute>
-                <xsl:apply-templates select="$dc_date_value" mode="field"/>
-            </xsl:element>
-        </xsl:element>
-        <!-- 
-            datacite.date issued is different from dc.date.issued
-            please check - https://openaire-guidelines-for-literature-repository-managers.readthedocs.io/en/v4.0.0/field_publicationdate.html
-         -->
-        <xsl:element name="element">
-            <xsl:attribute name="name">
-            <xsl:text>date</xsl:text>
-         </xsl:attribute>
-            <xsl:element name="element">
-                <xsl:attribute name="name">
-                    <xsl:text>Issued</xsl:text>
-                </xsl:attribute>
-                <xsl:apply-templates select="$dc_date_value" mode="field"/>
-            </xsl:element>
-        </xsl:element>
-    </xsl:template> 
-
-    <!-- datacite.date @name=accessioned -->
-    <xsl:template
-        match="doc:element[@name='dc']/doc:element[@name='date']/doc:element[@name='accessioned']" mode="datacite"/>
-
-    <!-- datacite.date -->
-    <xsl:template
-        match="doc:element[@name='dc']/doc:element[@name='date']/doc:element[@name!='issued' and @name!='accepted' and @name!='accessioned']"
-        mode="datacite">
+    <!-- Map only the event actually recorded by the repository. -->
+    <xsl:template match="doc:element[@name='dc']/doc:element[@name='date']/doc:element" mode="datacite">
         <xsl:variable name="dateType">
             <xsl:call-template name="getDateType">
                 <xsl:with-param name="elementName" select="./@name"/>
@@ -630,35 +562,34 @@
 
    <!-- datacite:rights -->
    <!-- https://openaire-guidelines-for-literature-repository-managers.readthedocs.io/en/v4.0.0/field_accessrights.html -->
-    <xsl:template match="doc:element[@name='dc']/doc:element[@name='rights']" mode="datacite">
-        <xsl:variable name="rightsValue">
-            <xsl:call-template name="normalizeRightsName">
-                <xsl:with-param name="unNormalizedName"
-                    select="doc:element[1]/doc:field[@name='value'][1]/text()"/>
-            </xsl:call-template>
+    <xsl:template name="accessRights">
+        <!-- Follow the resolver's priority and skip unknown values and licenses. -->
+        <xsl:variable name="rights" select="/doc:metadata/doc:element[@name='dc']/doc:element[@name='rights']"/>
+        <xsl:variable name="candidates">
+            <xsl:for-each select="(
+                /doc:metadata/doc:element[@name='others']/doc:element[@name='access-status']/doc:field[@name='value'],
+                $rights/doc:element[@name='coar']/doc:element/doc:field[@name='value'],
+                $rights/doc:element[@name='accessrights']/doc:element/doc:field[@name='value'],
+                ($rights/doc:field[@name='value'] | $rights/doc:element/doc:field[@name='value']))">
+                <xsl:variable name="label">
+                    <xsl:call-template name="normalizeRightsName">
+                        <xsl:with-param name="unNormalizedName" select="replace(normalize-space(.), '^https://purl[.]org/', 'http://purl.org/')"/>
+                    </xsl:call-template>
+                </xsl:variable>
+                <xsl:variable name="uri">
+                    <xsl:call-template name="resolveRightsURI">
+                        <xsl:with-param name="field" select="$label"/>
+                    </xsl:call-template>
+                </xsl:variable>
+                <xsl:if test="string($uri)">
+                    <element name="rights">
+                        <field name="rightsURI"><xsl:value-of select="$uri"/></field>
+                        <field name="value"><xsl:value-of select="$label"/></field>
+                    </element>
+                </xsl:if>
+            </xsl:for-each>
         </xsl:variable>
-        <xsl:variable name="rightsURI">
-            <xsl:call-template name="resolveRightsURI">
-                <xsl:with-param name="field" select="$rightsValue"/>
-            </xsl:call-template>
-        </xsl:variable>
-        <xsl:variable name="lc_rightsValue" select="translate($rightsValue, $uppercase, $smallcase)"/>
-
-        <!-- We are checking to ensure that only values ending in "access" can be used as datacite:rights. 
-        This is a valid solution as we pre-normalize dc.rights values in openaire4.xsl to end in the term 
-        "access" according to COAR Controlled Vocabulary -->
-        <xsl:if test="ends-with($lc_rightsValue,'access')">
-            <xsl:element name="element">
-                <xsl:attribute name="name">
-                <xsl:text>rights</xsl:text>
-             </xsl:attribute>
-                <xsl:call-template name="field">
-                    <xsl:with-param name="name" select="'rightsURI'"/>
-                    <xsl:with-param name="value" select="$rightsURI"/>
-                </xsl:call-template>
-                <xsl:apply-templates select="$rightsValue" mode="field"/>
-            </xsl:element>
-        </xsl:if>
+        <xsl:copy-of select="$candidates/doc:element[1]"/>
     </xsl:template>
     
 
@@ -691,10 +622,13 @@
     <!-- oaire:resourceType -->
     <!-- https://openaire-guidelines-for-literature-repository-managers.readthedocs.io/en/v4.0.0/field_publicationtype.html -->
     <xsl:template match="doc:element[@name='dc']/doc:element[@name='type']" mode="oaire">
+        <xsl:variable name="coar" select="doc:element[@name='coar']/doc:element/doc:field[@name='value']
+            [matches(normalize-space(.), '^https?://purl[.]org/coar/resource_type/c_[a-zA-Z0-9]+$')]"/>
         <xsl:variable name="typeValue">
             <xsl:call-template name="normalizeTypeName">
                 <xsl:with-param name="unNormalizedName"
-                    select="doc:element/doc:field[@name='value']/text()"/>
+                    select="replace(normalize-space(($coar,
+                        (doc:field[@name='value'] | doc:element/doc:field[@name='value'])[normalize-space()])[1]), '^https://purl[.]org/', 'http://purl.org/')"/>
             </xsl:call-template>
         </xsl:variable>
         <xsl:variable name="resourceTypeGeneral">
@@ -717,7 +651,7 @@
             </xsl:call-template>
             <xsl:call-template name="field">
                 <xsl:with-param name="name" select="'uri'"/>
-                <xsl:with-param name="value" select="$resourceTypeURI"/>
+                <xsl:with-param name="value" select="if ($coar) then normalize-space($coar[1]) else $resourceTypeURI"/>
             </xsl:call-template>
             <xsl:apply-templates select="$typeValue" mode="field"/>
 
@@ -797,6 +731,8 @@
         <xsl:variable name="lc_dc_date_type" select="translate($elementName, $uppercase, $smallcase)"/>
 
         <xsl:choose>
+            <xsl:when test="$lc_dc_date_type='issued'">Issued</xsl:when>
+            <xsl:when test="$lc_dc_date_type='accepted'">Accepted</xsl:when>
             <xsl:when test="$lc_dc_date_type='available' or  $lc_dc_date_type = 'embargo'">
                 <xsl:text>Available</xsl:text>
             </xsl:when>
@@ -851,19 +787,19 @@
 
         <xsl:choose>
             <xsl:when
-                test="$lc_value = 'open access' or $lc_value = 'openaccess' or $unNormalizedName = 'http://purl.org/coar/access_right/c_abf2'">
+                test="$lc_value = 'open.access' or $lc_value = 'open access' or $lc_value = 'openaccess' or $unNormalizedName = 'http://purl.org/coar/access_right/c_abf2'">
                 <xsl:text>open access</xsl:text>
             </xsl:when>
             <xsl:when
-                test="$lc_value = 'embargoed access' or $lc_value = 'embargoedaccess' or $unNormalizedName = 'http://purl.org/coar/access_right/c_f1cf'">
+                test="$lc_value = 'embargo' or $lc_value = 'embargoed access' or $lc_value = 'embargoedaccess' or $unNormalizedName = 'http://purl.org/coar/access_right/c_f1cf'">
                 <xsl:text>embargoed access</xsl:text>
             </xsl:when>
             <xsl:when
-                test="$lc_value = 'restricted access' or $lc_value = 'restrictedaccess' or $unNormalizedName = 'http://purl.org/coar/access_right/c_16ec'">
+                test="$lc_value = 'restricted' or $lc_value = 'restricted access' or $lc_value = 'restrictedaccess' or $unNormalizedName = 'http://purl.org/coar/access_right/c_16ec'">
                 <xsl:text>restricted access</xsl:text>
             </xsl:when>
             <xsl:when
-                test="$lc_value = 'metadata only access' or $lc_value = 'closedaccess' or $unNormalizedName = 'http://purl.org/coar/access_right/c_14cb'">
+                test="$lc_value = 'metadata.only' or $lc_value = 'metadata only access' or $lc_value = 'closedaccess' or $unNormalizedName = 'http://purl.org/coar/access_right/c_14cb'">
                 <xsl:text>metadata only access</xsl:text>
             </xsl:when>
             <xsl:otherwise>
@@ -1014,7 +950,7 @@
         <xsl:variable name="lc_lang" select="translate($lang, $uppercase, $smallcase)"/>
 
         <xsl:choose>
-            <xsl:when test="$lc_lang = 'en_US'">
+            <xsl:when test="$lc_lang = 'en_us'">
                 <xsl:text>eng</xsl:text>
             </xsl:when>
             <xsl:when test="$lc_lang = 'en'">
@@ -1060,7 +996,7 @@
             </xsl:call-template>
         </xsl:variable>
         <xsl:variable name="lc_lang" select="translate($normalizedLang, $uppercase, $smallcase)"/>
-        <xsl:if test="$lc_lang!='none' and $lang!=''">
+        <xsl:if test="$lc_lang!='none' and $lang!='*' and $lang!=''">
             <xsl:call-template name="field">
                 <xsl:with-param name="name" select="'lang'"/>
                 <xsl:with-param name="value" select="$normalizedLang"/>
@@ -1546,7 +1482,7 @@
             <xsl:when test="$lc_dc_type = 'article'">
                 <xsl:text>literature</xsl:text>
             </xsl:when>
-            <xsl:when test="$lc_dc_type = 'journal article'">
+            <xsl:when test="$lc_dc_type = 'journal article' or $lc_dc_type = 'review article' or $lc_dc_type = 'research article'">
                 <xsl:text>literature</xsl:text>
             </xsl:when>
             <xsl:when test="$lc_dc_type = 'book'">

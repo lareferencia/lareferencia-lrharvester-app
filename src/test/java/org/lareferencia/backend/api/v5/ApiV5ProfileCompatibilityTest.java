@@ -27,7 +27,7 @@ class ApiV5ProfileCompatibilityTest {
                 .schema().at("/properties/fields/items");
         var fields = new java.util.ArrayList<String>();
         mapping.path("properties").fieldNames().forEachRemaining(fields::add);
-        assertEquals(java.util.List.of("producer", "source", "property", "destination", "condition"), fields);
+        assertEquals(java.util.List.of("producer", "source", "destination", "condition"), fields);
         assertTrue(mapping.path("required").toString().contains("\"producer\""));
     }
 

@@ -7,6 +7,7 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import org.lareferencia.core.domain.IndexingResult;
+import org.lareferencia.core.task.NetworkAction.ProfileAction;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.annotation.JsonFormat;
@@ -205,7 +206,9 @@ public final class ApiV5Dtos {
     }
 
     public record ActionResponse(String name, String description, boolean incremental, Boolean runOnSchedule,
-            Boolean alwaysRunOnSchedule, Integer order, List<String> workers, List<String> properties) {
+            Boolean alwaysRunOnSchedule, Integer order, List<String> workers, List<String> properties,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            ProfileAction profileAction) {
     }
 
     public record PropertyResponse(String name, String description) {
@@ -220,10 +223,6 @@ public final class ApiV5Dtos {
             @jakarta.validation.constraints.NotEmpty List<String> roles) {}
     public record UserRolesRequest(@jakarta.validation.constraints.NotEmpty List<String> roles) {}
     public record PasswordRequest(@jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(min = 8, max = 200) String password) {}
-
-    public record AttributeProfileResponse(String typeId, String name, String className, String version,
-            JsonNode schema, JsonNode uiSchema) {
-    }
 
     public record NetworkSummaryQuery(@Size(max = 200) String q, String acronym, String name,
             String institutionName, Boolean published, String snapshotStatus, String indexStatus) {

@@ -41,10 +41,16 @@ class ApiV5DarkEvaluationTest {
     private final DarkLevel1MetadataService builtIn = new DarkLevel1MetadataService();
     private final DarkL1TransformerService profiles = spy(new DarkL1TransformerService(
             mock(org.lareferencia.core.repository.jpa.TransformerRepository.class),
-            mock(org.lareferencia.core.service.validation.ValidationService.class), builtIn));
+            validation(), builtIn));
     private final AtomicReference<Runnable> scheduled = new AtomicReference<>();
     private JdbcTemplate catalog;
     private DarkCollectionEvaluations evaluations;
+
+    private static org.lareferencia.core.service.validation.ValidationService validation() {
+        var service = new org.lareferencia.core.service.validation.ValidationService();
+        setField(service, "serializer", new org.lareferencia.core.worker.validation.RuleSerializer());
+        return service;
+    }
 
     @BeforeEach void setUp() throws Exception {
         setField(network, "id", 7L);
@@ -60,20 +66,19 @@ class ApiV5DarkEvaluationTest {
         Files.createDirectories(file.getParent());
         catalog = new JdbcTemplate(new DriverManagerDataSource("jdbc:sqlite:" + file));
         catalog.execute("create table oai_record(id text primary key, identifier text, datestamp text, original_metadata_hash text, deleted int)");
-        settings.setMetadataSchema("xoai");
         settings.getStage().setL1TransformerId(8L);
         settings.getStage().setMaxPagesPerRun(1);
-        var payloads = new DarkStagePayloadService(settings, new DarkOriginalMetadataTransformerService(),
+        var payloads = new DarkStagePayloadService(settings,
                 new UrlExtractionService(), builtIn, profiles);
         var scheduler = mock(TaskScheduler.class);
         when(scheduler.schedule(any(Runnable.class), any(Instant.class))).thenAnswer(call -> {
             scheduled.set(call.getArgument(0));
             return mock(java.util.concurrent.ScheduledFuture.class);
         });
-        evaluations = new DarkCollectionEvaluations(networks, new DarkCollectionEvaluator(snapshots, manager, metadata, payloads), settings, scheduler);
+        evaluations = new DarkCollectionEvaluations(networks, new DarkCollectionEvaluator(snapshots, manager, metadata, payloads), scheduler);
     }
 
-    @Test void apiEvaluatesATitleOnlyRecordWithTheBuiltInProfile() throws Exception {
+    @Test void apiEvaluatesATitleOnlyRecordWithTheDefaultTemplate() throws Exception {
         add("atlas", "original", false);
         when(metadata.getMetadata(snapshot, "original")).thenReturn(xml(
                 field("title", "Atlas") + field("identifier", "https://example.org/atlas")));
@@ -89,6 +94,7 @@ class ApiV5DarkEvaluationTest {
         scheduled.get().run();
         mvc.perform(get("/api/v5/dark/evaluations/{id}", id).accept(MediaType.APPLICATION_JSON)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.state").value("COMPLETED")).andExpect(jsonPath("$.report.ready").value(1))
+                .andExpect(jsonPath("$.report.targetSources.OTHER").value(1))
                 .andExpect(jsonPath("$.report.coverage.authors").value(0)).andExpect(jsonPath("$.report.failures").isEmpty());
     }
 
@@ -104,6 +110,7 @@ class ApiV5DarkEvaluationTest {
         add("deleted", "deleted", true);
         when(metadata.getMetadata(snapshot, "minimal")).thenReturn(xml(title + target));
         when(metadata.getMetadata(snapshot, "rich")).thenReturn(xml(title + target + field("creator", "Ana")
+                + field("publisher", "Press") + field("language", "spa") + field("identifier", "10.1234/atlas")
                 + field("date", "2020") + field("type", "Local") + field("rights", "CC0")));
         when(metadata.getMetadata(snapshot, "untitled")).thenReturn(xml(target + field("creator", "Ana")));
         when(metadata.getMetadata(snapshot, "no-target")).thenReturn(xml(title));
@@ -118,7 +125,8 @@ class ApiV5DarkEvaluationTest {
         assertEquals("COMPLETED", result.state(), result.error());
         assertEquals(110, result.report().processed());
         assertEquals(101, result.report().ready());
-        assertEquals(Map.of("authors", 1L, "year", 1L, "rights", 1L, "resource_type", 1L), result.report().coverage());
+        assertEquals(Map.of("title", 101L, "authors", 1L, "year", 1L, "rights", 1L, "resource_type", 0L,
+                "language", 1L, "publisher", 1L, "alternate_identifiers", 1L), result.report().coverage());
         var failures = result.report().failures();
         assertEquals(4, failures.size());
         var titles = failures.stream().filter(f -> f.reason() == DarkPreparationException.Reason.MISSING_TITLE).findFirst().orElseThrow();
@@ -126,7 +134,7 @@ class ApiV5DarkEvaluationTest {
         assertEquals(5, titles.examples().size());
         assertEquals(9, failures.stream().mapToLong(DarkCollectionEvaluator.Failure::count).sum());
         verify(metadata, never()).getMetadata(snapshot, "deleted");
-        verify(profiles).load(null);
+        verify(profiles).packaged("xoai");
         verify(profiles, never()).load(8L);
         assertEquals(8L, settings.getL1TransformerId());
     }
@@ -140,12 +148,14 @@ class ApiV5DarkEvaluationTest {
             OAIRecordMetadata working = call.getArgument(2);
             working.addFieldOcurrence("dark.title", working.getFieldOcurrences("dc.subject").get(0));
             working.addFieldOcurrence("dark.rights", "CC0");
+            working.addFieldOcurrence("dark.target", "https://repo.org/custom");
             return true;
         });
         var evaluated = evaluations.start(7, 6, 99L);
         scheduled.get().run();
         assertEquals(1, evaluations.status(evaluated.id()).report().ready());
         assertEquals(1, evaluations.status(evaluated.id()).report().coverage().get("rights"));
+        assertEquals(1L, evaluations.status(evaluated.id()).report().targetSources().get(UrlExtractionService.Source.TRANSFORMER));
         assertEquals(8L, settings.getL1TransformerId());
         var builtIn = evaluations.start(7, 6, null);
         scheduled.get().run();

@@ -25,7 +25,7 @@ public final class ApiV5DarkDtos {
 
     public record PreviewItem(String oaiId, String ark, String localState, boolean eligible, String error,
             String targetUrl, Integer l1Bytes, Integer l2Bytes, Integer payloadBytes, List<String> warnings,
-            JsonNode minimalMetadata, String originalMetadata) { }
+            JsonNode minimalMetadata, String originalMetadata, String sourceSchema, String metadataSchema, String sourceXml) { }
 
     public record PreviewResponse(List<PreviewItem> items) { }
 

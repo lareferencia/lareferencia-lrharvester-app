@@ -10,14 +10,9 @@
 <!--
   DSpace Intermediate Metadata (DIM) to XOAI.
 
-  DIM represents every metadata value as dim:field with an mdschema, element
-  and optional qualifier.  The XOAI hierarchy preserves that model as:
-
-    mdschema.element.qualifier.value
-
-  Fields without a DIM qualifier use the conventional XOAI "none" element.
-  The transformation is deliberately schema-agnostic, so local DSpace schemas
-  are retained in addition to Dublin Core fields.
+  DSpace XOAI stores values under schema.element[.qualifier].language.
+  Only the language level uses "none" when absent. A missing qualifier
+  contributes no level, including for local metadata schemas.
 -->
 <xsl:stylesheet version="2.0"
     xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
@@ -43,16 +38,17 @@
                 <element name="{current-grouping-key()}">
                     <xsl:for-each-group select="current-group()" group-by="normalize-space(@element)">
                         <element name="{current-grouping-key()}">
-                            <xsl:for-each-group select="current-group()"
-                                group-by="if (normalize-space(@qualifier) != '') then normalize-space(@qualifier) else 'none'">
-                                <element name="{current-grouping-key()}">
-                                    <xsl:for-each select="current-group()">
-                                        <field name="value"><xsl:value-of select="."/></field>
-                                        <xsl:if test="normalize-space(@lang) != ''">
-                                            <field name="language"><xsl:value-of select="normalize-space(@lang)"/></field>
-                                        </xsl:if>
-                                    </xsl:for-each>
-                                </element>
+                            <xsl:for-each-group select="current-group()" group-by="normalize-space(@qualifier)">
+                                <xsl:choose>
+                                    <xsl:when test="current-grouping-key() != ''">
+                                        <element name="{current-grouping-key()}">
+                                            <xsl:call-template name="language-values"/>
+                                        </element>
+                                    </xsl:when>
+                                    <xsl:otherwise>
+                                        <xsl:call-template name="language-values"/>
+                                    </xsl:otherwise>
+                                </xsl:choose>
                             </xsl:for-each-group>
                         </element>
                     </xsl:for-each-group>
@@ -77,5 +73,17 @@
                 <field name="name"/>
             </element>
         </metadata>
+    </xsl:template>
+
+    <xsl:template name="language-values">
+        <!-- Keep the original value order even when languages alternate. -->
+        <xsl:for-each-group select="current-group()"
+            group-adjacent="if (normalize-space(@lang)) then normalize-space(@lang) else 'none'">
+            <element name="{current-grouping-key()}">
+                <xsl:for-each select="current-group()">
+                    <field name="value"><xsl:value-of select="."/></field>
+                </xsl:for-each>
+            </element>
+        </xsl:for-each-group>
     </xsl:template>
 </xsl:stylesheet>

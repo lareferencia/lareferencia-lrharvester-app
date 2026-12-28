@@ -18,7 +18,7 @@ public class ApiV5ExceptionHandler {
     @ExceptionHandler(ApplicationActionPolicyException.class)
     ResponseEntity<ProblemDetail> actionPolicy(ApplicationActionPolicyException exception) {
         HttpStatus status = switch (exception.getCode()) {
-            case "ACTION_NOT_FOUND" -> HttpStatus.NOT_FOUND;
+            case "ACTION_NOT_FOUND", "WORKER_CONFIGURATION_NOT_FOUND" -> HttpStatus.NOT_FOUND;
             case "ACTION_CONFIGURATION_INVALID" -> HttpStatus.UNPROCESSABLE_ENTITY;
             default -> HttpStatus.CONFLICT;
         };

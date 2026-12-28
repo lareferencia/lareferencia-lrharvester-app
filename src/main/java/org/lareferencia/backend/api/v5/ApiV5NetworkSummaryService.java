@@ -92,6 +92,10 @@ public class ApiV5NetworkSummaryService {
         var names = new java.util.TreeSet<String>();
         java.util.Collections.addAll(names, applicationContext.getBeanNamesForType(
                 BaseIndexerWorker.class, true, false));
+        // Include shared-prototype profiles before their first completed publication.
+        actions.getActions().forEach(action -> action.getSteps().forEach(step -> {
+            if (names.contains(step.beanName())) names.add(step.configuration().resultKey());
+        }));
         if (allowedNetworkIds != null && allowedNetworkIds.isEmpty()) return List.copyOf(names);
         var query = entityManager.createNativeQuery("select distinct keys.name from networksnapshot ns"
                 + " cross join lateral jsonb_object_keys(coalesce(ns.indexing_results->'results', cast('{}' as jsonb))) keys(name)"

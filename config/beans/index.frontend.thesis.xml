@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<beans xmlns="http://www.springframework.org/schema/beans"
+       xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+       xmlns:p="http://www.springframework.org/schema/p"
+       xsi:schemaLocation="http://www.springframework.org/schema/beans https://www.springframework.org/schema/beans/spring-beans.xsd">
+
+    <!-- Preserve the historical snapshot identity while sharing the frontend prototype. -->
+    <bean id="thesisIndexerConfiguration" class="org.lareferencia.core.worker.indexing.SolrIndexProfile"
+          p:key="thesisIndexer" p:beanName="frontendIndexerWorker" p:resultKey="thesisIndexerWorker"
+          p:operationProperties="executeDeletion,executeIndexing">
+        <property name="properties">
+            <list>
+                <bean class="org.lareferencia.core.task.WorkerConfigurationProperty"
+                      p:name="solrUrl" p:description="Solr URL" p:defaultValue="${thesis.solr.url:http://localhost:8983/solr/thesis}"/>
+                <bean class="org.lareferencia.core.task.WorkerConfigurationProperty"
+                      p:name="filterExpression" p:description="XOAI filter expression"
+                      p:defaultValue="dc.type.driver=='info:eu-repo/semantics/doctoralThesis' OR dc.type.driver=='info:eu-repo/semantics/masterThesis'"/>
+                <bean class="org.lareferencia.core.task.WorkerConfigurationProperty"
+                      p:name="serialLaneId" p:description="Serial lane" p:type="integer" p:defaultValue="3"/>
+            </list>
+        </property>
+    </bean>
+
+    <bean id="thesisIndexingNetworkAction" class="org.lareferencia.core.task.NetworkAction"
+          p:name="THESIS_INDEXING_ACTION" p:description="Index thesis portal"
+          p:enabledByDefault="false" p:incremental="true" p:runOnSchedule="true">
+        <property name="steps">
+            <list>
+                <bean class="org.lareferencia.core.task.WorkerStep">
+                    <constructor-arg ref="thesisIndexerConfiguration"/>
+                    <constructor-arg value="INDEX"/>
+                </bean>
+            </list>
+        </property>
+        <property name="properties">
+            <list>
+                <bean class="org.lareferencia.core.task.NetworkProperty" p:name="INDEX_THESIS" p:description="Index thesis portal"/>
+                <bean class="org.lareferencia.core.task.NetworkProperty" p:name="INDEX_FULLTEXT" p:description="Index full text"/>
+            </list>
+        </property>
+    </bean>
+
+    <bean id="thesisDeleteAction" class="org.lareferencia.core.task.NetworkAction"
+          p:name="THESIS_DELETE_ACTION" p:description="Remove from thesis index" p:enabledByDefault="false">
+        <property name="steps">
+            <list>
+                <bean class="org.lareferencia.core.task.WorkerStep">
+                    <constructor-arg ref="thesisIndexerConfiguration"/>
+                    <constructor-arg value="UNINDEX"/>
+                </bean>
+            </list>
+        </property>
+    </bean>
+</beans>
