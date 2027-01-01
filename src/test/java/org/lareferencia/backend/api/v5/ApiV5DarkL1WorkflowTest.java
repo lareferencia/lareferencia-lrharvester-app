@@ -312,6 +312,7 @@ class ApiV5DarkL1WorkflowTest {
         tracked.setArk(ARK);
         tracked.setState(DarkTrackingState.RESERVED);
         when(rows.findById(tracked.getId())).thenReturn(Optional.of(tracked));
+        when(rows.findByIdArkNaanAndIdOaiIdIn("12345", List.of(ID))).thenReturn(List.of(tracked));
         when(rows.findByIdArkNaanAndIdOaiId("12345", ID)).thenReturn(Optional.of(tracked));
         var ds = new DriverManagerDataSource("jdbc:h2:mem:" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1", "sa", "");
         var db = new JdbcTemplate(ds);
@@ -348,7 +349,9 @@ class ApiV5DarkL1WorkflowTest {
         try {
             properties.getMinter().setBaseUrl("http://127.0.0.1:" + minter.getAddress().getPort());
             var worker = new DarkStageWorker();
-            invokeMethod(worker, "configureAttemptTransactions", mock(PlatformTransactionManager.class));
+            var transactions = mock(PlatformTransactionManager.class);
+            invokeMethod(worker, "configureAttemptTransactions", transactions);
+            setField(worker, "transactionManager", transactions);
             setField(worker, "runningContext", new DarkManualRunningContext("command", network, 6L,
                     "admin", DarkManualRunningContext.Action.STAGE, List.of(ID)));
             setField(worker, "snapshotStore", snapshots);
@@ -359,10 +362,8 @@ class ApiV5DarkL1WorkflowTest {
             setField(worker, "payloads", payloads);
             setField(worker, "darkTrackingRepository", rows);
             setField(worker, "darkMinterClient", new DarkMinterClient(properties, null, mock(DarkAttemptTracking.class)));
-            invokeMethod(worker, "preRun");
-            worker.prePage();
-            worker.processItem(OAIRecord.create(ID, null, "source", false));
-            worker.postPage();
+            worker.run();
+            verify(rows).findByIdArkNaanAndIdOaiIdIn("12345", List.of(ID));
 
             assertNotNull(received.get(), "Expected a metadata PUT to the test minter");
             JsonNode sent = json.readTree(received.get());
